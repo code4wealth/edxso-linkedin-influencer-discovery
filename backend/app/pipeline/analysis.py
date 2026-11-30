@@ -1,0 +1,103 @@
+from collections import defaultdict
+from itertools import batched
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.db.models import Commenter, Post, PostCommentLink, Run
+from app.llm.client import LlmClient, content_hash
+from app.llm.embeddings import match_anchors
+from app.llm.prompts import AnalysisInput
+from app.providers.base import sanitize_comment_fields
+from app.schemas.analysis import CommenterAnalysis
+
+
+def run_commenters(session: Session, run_id: str) -> tuple[Run, list[Commenter]]:
+    run = session.get(Run, run_id)
+    if run is None or run.status != "completed" or run.stage < 3:
+        raise ValueError("A completed ingestion run is required.")
+    people = list(
+        session.scalars(
+            select(Commenter).where(Commenter.run_id == run_id).order_by(Commenter.identity_key)
+        )
+    )
+    return run, people
+
+
+def _safe_text(text: str | None) -> str:
+    clean, _ = sanitize_comment_fields({"headline": text})
+    value = clean["headline"]
+    return value if isinstance(value, str) else ""
+
+
+def analysis_inputs(
+    session: Session, run_id: str, people: list[Commenter]
+) -> dict[str, AnalysisInput]:
+    excerpts: dict[str, list[str]] = defaultdict(list)
+    snippets: dict[str, dict[str, None]] = defaultdict(dict)
+    rows = session.execute(
+        select(PostCommentLink.commenter_id, PostCommentLink.comment_excerpt, Post.snippet)
+        .join(Post, (Post.id == PostCommentLink.post_id) & (Post.run_id == PostCommentLink.run_id))
+        .where(PostCommentLink.run_id == run_id)
+        .order_by(Post.url, PostCommentLink.commented_at, PostCommentLink.comment_hash)
+    )
+    for identifier, excerpt, snippet in rows:
+        excerpts[identifier].append(_safe_text(excerpt))
+        snippets[identifier][_safe_text(snippet)] = None
+    return {
+        row.id: AnalysisInput(
+            _safe_text(row.headline), tuple(excerpts[row.id]), tuple(snippets[row.id])
+        )
+        for row in people
+    }
+
+
+def _persist(row: Commenter, result: CommenterAnalysis | None) -> None:
+    row.needs_review = result is None
+    row.role = result.role if result else None
+    row.organization = result.organization if result else None
+    row.location = result.location if result else None
+    row.persona_label = result.persona_label if result else "other"
+    row.llm_persona_score = result.llm_persona_score if result else None
+    row.role_confidence = result.role_confidence if result else None
+    row.multi_school_level = result.multi_school_level if result else None
+    row.comment_substance = result.comment_substance if result else None
+    row.signals_json = (
+        {"school_ecosystem_signals": result.school_ecosystem_signals} if result else {}
+    )
+    row.evidence_json = (
+        {"evidence": [entry.model_dump() for entry in result.evidence]} if result else {}
+    )
+    row.uncertainty_notes = result.uncertainty_notes if result else "Classification needs review."
+
+
+def analyze_run(session: Session, run_id: str, client: LlmClient | None = None) -> int:
+    """Persist analysis and its run-scoped cache; return the number needing review."""
+    run, people = run_commenters(session, run_id)
+    if client is None:
+        client = LlmClient(session, run_id)
+    if client.run_id != run_id or client.session is not session:
+        raise ValueError("Analysis client must use the same run and session.")
+    try:
+        review_count = 0
+        if people:
+            client.ensure_ready()
+            inputs = analysis_inputs(session, run_id, people)
+            profiles = {
+                key: profile for key, item in inputs.items() if (profile := item.embedding_text())
+            }
+            matches = match_anchors(client, profiles)
+            for chunk in batched(people, client.settings.llm_batch_size):
+                results = client.classify({row.id: inputs[row.id] for row in chunk})
+                for row in chunk:
+                    row.best_anchor, row.embedding_similarity = matches.get(row.id, (None, 0.0))
+                    row.input_hash = content_hash(inputs[row.id].text())
+                    _persist(row, results[row.id])
+                    review_count += row.needs_review
+        run.stage = max(run.stage, 4)
+        run.stage_statuses = {**run.stage_statuses, "analysis": "completed"}
+        session.commit()
+        return review_count
+    except Exception:
+        session.rollback()
+        raise

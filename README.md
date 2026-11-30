@@ -1,6 +1,6 @@
 # EDXSO LinkedIn School Influencer Discovery Tool
 
-**Status: Step 3 – ingestion with test, supplied, and licensed API adapters.** The offline fixture is always labeled `LABELED_TEST_DATASET`. The other adapters require lawfully obtained files (`SUPPLIED`) or licensed vendor access (`API`); the tool never connects to LinkedIn directly. AI analysis, ranking, exports, retention enforcement, and UI are not implemented yet.
+**Status: Step 4 – lawful data adapters and structured AI analysis.** The offline fixture is always labeled `LABELED_TEST_DATASET`. The other adapters require lawfully obtained files (`SUPPLIED`) or licensed vendor access (`API`); the tool never connects to LinkedIn directly. Ranking, exports, retention enforcement, and UI are not implemented yet.
 
 ## Run locally
 
@@ -30,3 +30,5 @@ The Python registry (`app.providers.registry.get_provider`) uses `DATA_MODE` unl
 - Adapter phrase labels are `exact`, `variant` (case/hyphen-normalized), and `none`. Discovery never stores `none` candidates.
 
 The Python runner `app.pipeline.runner.run_stages_1_to_3` ingests posts, deduplicates commenters, and saves links in one transaction. Pass the returned `run_id` to rerun without creating duplicates. The runner checks for unlinked commenters before committing, and SQLite rejects links across runs. See the [pipeline spec](docs/specs/pipeline-stages-1-3.md).
+
+Run `app.pipeline.analysis.analyze_run(session, run_id)` after ingestion to store semantic similarity, persona classifications, and verified evidence quotes. Configure the `LLM_*` and `EMBEDDING_*` connection settings in `.env` to use compatible endpoints. Only sanitized headlines and excerpts plus optional post context are sent; use services authorized to process the supplied data. Tests use a fake transport and require no credentials. Migration `0003_analysis` adds analysis metadata and a run-scoped cache, so unchanged reruns do not repeat requests.

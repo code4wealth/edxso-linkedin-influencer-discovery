@@ -95,8 +95,11 @@ class Commenter(Base):
     location: Mapped[str | None]
     persona_label: Mapped[str | None]
     signals_json: Mapped[dict[str, bool | list[str]]] = mapped_column(JSON, default=dict)
-    evidence_json: Mapped[dict[str, str | list[str]]] = mapped_column(JSON, default=dict)
+    evidence_json: Mapped[dict[str, list[dict[str, str]]]] = mapped_column(JSON, default=dict)
     embedding_similarity: Mapped[float | None] = mapped_column(Float)
+    best_anchor: Mapped[str | None]
+    input_hash: Mapped[str | None] = mapped_column(String(64))
+    uncertainty_notes: Mapped[str | None] = mapped_column(Text)
     llm_persona_score: Mapped[float | None] = mapped_column(Float)
     role_confidence: Mapped[float | None] = mapped_column(Float)
     multi_school_level: Mapped[int | None]
@@ -141,3 +144,11 @@ class PostCommentLink(Base):
     comment_excerpt: Mapped[str] = mapped_column(String(280))
     commented_at: Mapped[datetime | None]
     comment_hash: Mapped[str] = mapped_column(String(64))
+
+
+class LlmCacheEntry(Base):
+    __tablename__ = "llm_cache"
+
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"), primary_key=True)
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    payload: Mapped[str | list[float] | dict[str, object]] = mapped_column(JSON)

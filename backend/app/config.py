@@ -30,6 +30,13 @@ class Settings(BaseSettings):
     data_provider_search_path: str = "/posts/search"
     data_provider_comments_path: str = "/comments"
     data_provider_field_mapping: dict[str, dict[str, str]] = Field(default_factory=dict)
+    llm_base_url: str = ""
+    llm_api_key: SecretStr = SecretStr("")
+    llm_model: str = ""
+    embedding_base_url: str = ""
+    embedding_api_key: SecretStr = SecretStr("")
+    embedding_model: str = ""
+    llm_batch_size: PositiveInt = 5
 
     @field_validator("database_path", "test_dataset_path", "supplied_file_path", mode="before")
     @classmethod

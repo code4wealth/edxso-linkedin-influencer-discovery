@@ -38,7 +38,7 @@ def seed_run(db: Session) -> tuple[Run, Post, Commenter]:
 def test_initial_migration_round_trip(database_path: Path, migration_config: Config) -> None:
     command.upgrade(migration_config, "head")
     command.check(migration_config)
-    expected_tables = {"runs", "posts", "commenters", "post_comment_links"}
+    expected_tables = {"runs", "posts", "commenters", "post_comment_links", "llm_cache"}
     engine = create_database_engine(database_path)
     try:
         assert expected_tables <= set(inspect(engine).get_table_names())
