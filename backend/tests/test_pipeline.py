@@ -29,11 +29,12 @@ POST_URL = "https://example.invalid/test/post/1"
 
 def test_phrase_normalizes_whitespace() -> None:
     assert normalize_phrase(" \nK12\t B2B    Sales \t") == DEFAULT_PHRASE
-    assert normalize_phrase("x" * 200) == "x" * 200
+    assert normalize_phrase(" x" + "x" * 119 + " ") == "x" * 120
+    assert normalize_phrase("K12" + " " * 120 + "B2B Sales") == "K12 B2B Sales"
 
 
 @pytest.mark.parametrize(
-    ("phrase", "message"), [("", "empty"), (" \t\n", "empty"), ("x" * 201, "200")]
+    ("phrase", "message"), [("", "empty"), (" \t\n", "empty"), ("ab", "3"), ("x" * 121, "120")]
 )
 def test_invalid_phrases_do_not_create_runs(db: Session, phrase: str, message: str) -> None:
     with pytest.raises(ValueError, match=message):
@@ -113,7 +114,7 @@ class LocalProvider(DataProvider):
         return self.comments, ProviderResult(data_source=LABELED_TEST_DATASET)
 
 
-def test_discovery_dedupes_posts_and_extraction_keeps_first_excerpt(db: Session) -> None:
+def test_discovery_dedupes_posts_and_extraction_keeps_each_comment(db: Session) -> None:
     post = PostRecord(url=POST_URL, author_name="Test Author", snippet=DEFAULT_PHRASE)
     newest = post.model_copy(
         update={
@@ -146,11 +147,14 @@ def test_discovery_dedupes_posts_and_extraction_keeps_first_excerpt(db: Session)
     result = run_stages_1_to_3(db, provider=provider)
 
     assert provider.requested == [newest, undated]
-    assert result.counts == RunCounts(2, 3, 1, 1, 1, 0)
+    assert result.counts == RunCounts(2, 3, 1, 3, 1, 1)
     assert set(result.warnings) == {"Fixture warning", "Requested 5 posts; only 2 are available."}
     commenter = db.scalars(select(Commenter)).one()
     assert (commenter.display_name, commenter.headline) == ("Test First Name", "Latest role")
-    assert db.scalars(select(PostCommentLink)).one().comment_excerpt == "Keep this excerpt."
+    assert Counter(db.scalars(select(PostCommentLink.comment_excerpt))) == {
+        "Keep this excerpt.": 1,
+        "Do not keep this excerpt.": 2,
+    }
     row = db.scalars(select(Post).where(Post.url == POST_URL)).one()
     assert (row.comment_count_reported, row.comments_retrieved) == (3, 3)
 

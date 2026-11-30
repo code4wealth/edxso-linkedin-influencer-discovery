@@ -1,5 +1,7 @@
 from app.config import get_settings
+from app.providers.api_provider import ApiProvider
 from app.providers.base import DataProvider
+from app.providers.supplied_provider import SuppliedProvider
 from app.providers.test_provider import TestProvider
 
 
@@ -8,6 +10,8 @@ def get_provider(mode: str | None = None) -> DataProvider:
     selected = mode if mode is not None else get_settings().data_mode
     if selected == "test":
         return TestProvider()
-    if selected in {"api", "supplied"}:
-        raise NotImplementedError("Implemented in Step 3")
+    if selected == "api":
+        return ApiProvider()
+    if selected == "supplied":
+        return SuppliedProvider()
     raise ValueError("Unknown data mode; expected api, supplied, or test.")

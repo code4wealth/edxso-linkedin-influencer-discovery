@@ -3,7 +3,8 @@ import unicodedata
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 
-from app.schemas.provider import COMMENT_TEXT_LIMIT, CommentRecord, PostRecord, ProviderResult
+from app.config import get_settings
+from app.schemas.provider import CommentRecord, PostRecord, ProviderResult
 
 _EMAIL = re.compile(r"[\w.!#$%&'*+/=?^`{|}~-]+@(?:[\w-]+\.)+[\w-]+")
 _PHONE = re.compile(
@@ -56,6 +57,7 @@ def sanitize_comment_fields(raw: Mapping[str, object]) -> tuple[dict[str, object
         value, email_count = _EMAIL.subn(" ", value)
         value, phone_count = _PHONE.subn(" ", value)
         value = " ".join(value.split())
-        sanitized[field] = value[:COMMENT_TEXT_LIMIT].rstrip() if field == "comment_text" else value
+        limit = get_settings().comment_excerpt_max_chars
+        sanitized[field] = value[:limit].rstrip() if field == "comment_text" else value
         redactions += email_count + phone_count
     return sanitized, redactions

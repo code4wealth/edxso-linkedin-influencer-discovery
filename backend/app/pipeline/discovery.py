@@ -24,9 +24,9 @@ def _posted_at_key(record: PostRecord) -> tuple[bool, datetime]:
 
 
 def discover_posts(
-    phrase: str, provider: DataProvider
+    phrase: str, provider: DataProvider, limit: int = POST_LIMIT
 ) -> tuple[dict[str, PostRecord], ProviderResult]:
-    candidates, result = provider.discover_posts(phrase, limit=POST_LIMIT)
+    candidates, result = provider.discover_posts(phrase, limit=limit)
     selected: dict[str, PostRecord] = {}
     for record in sorted(candidates, key=_posted_at_key, reverse=True):
         if record.phrase_match == "none":
@@ -36,7 +36,7 @@ def discover_posts(
         except ValueError:
             raise ProviderDataError("Discovery returned an invalid post URL.") from None
         selected.setdefault(url, record)
-        if len(selected) == POST_LIMIT:
+        if len(selected) == limit:
             break
     return selected, result
 

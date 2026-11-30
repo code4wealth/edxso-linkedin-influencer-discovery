@@ -24,7 +24,7 @@ def block_sockets(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def database_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     path = tmp_path / "data" / "test.sqlite3"
-    monkeypatch.setenv("DATABASE_PATH", str(path))
+    monkeypatch.setenv("SQLITE_DB_PATH", str(path))
     get_settings.cache_clear()
     try:
         yield path

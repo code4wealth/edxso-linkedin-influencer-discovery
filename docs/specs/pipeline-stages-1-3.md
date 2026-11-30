@@ -6,7 +6,7 @@ Save this spec verbatim to `docs/specs/pipeline-stages-1-3.md`.
 Files: `backend/app/pipeline/{discovery.py, extraction.py, dedupe.py, runner.py}` plus schemas as needed.
 
 **Stage 1, phrase input**
-- Trim and collapse whitespace. Reject empty phrases and phrases over 200 chars with a clear error. Default phrase is "K12 B2B Sales".
+- Trim and collapse whitespace. Require 3–120 characters with a clear error for invalid input. Default phrase is "K12 B2B Sales".
 - Create a `run` row with phrase, data_source (from the provider), status, and timestamps.
 
 **Stage 2, post discovery** (`discovery.py`)
@@ -22,7 +22,7 @@ Files: `backend/app/pipeline/{discovery.py, extraction.py, dedupe.py, runner.py}
   3. else normalized `name + headline` (casefold, collapse whitespace), flagged `weak_identity=true`.
 - Never merge across key types. Same name with different headlines and different identity keys = different people.
 - Merge policy: one `commenter` row per identity key per run. Keep the first non-empty display name and the most recently seen non-empty headline. Document this in the spec file.
-- One `post_comment_links` row per (commenter, post). If the same person commented several times on one post, keep a single link with the first comment excerpt (<=280 chars) and a comment count if a column exists; otherwise document your choice.
+- Per PRD §5, preserve a `post_comment_links` row per comment, including repeated comments by the same person on the same post. Limit each excerpt to 280 characters.
 - Traceability invariants, enforced in code and tests: no commenter without >=1 link; no link whose post or commenter is outside the run.
 
 **Runner** (`runner.py`)
@@ -33,7 +33,7 @@ Files: `backend/app/pipeline/{discovery.py, extraction.py, dedupe.py, runner.py}
 - Phrase validation: empty, whitespace-only, too long, space collapsing.
 - URL normalizer: tracking params, trailing slash, case, `www.`.
 - Dedupe unit tests: the seeded URL-variant pair merges; the same-name-different-headline pair does not merge; the weak-identity record is kept and flagged; the merge policy works.
-- End-to-end against TestProvider. Compute expected numbers independently from the raw dataset JSON inside the test (do NOT hardcode): 5 posts, distinct commenters, distinct (commenter, post) pairs. Assert they match the DB. Assert the 3-post person has 3 links and the 2-post person has 2.
+- End-to-end against TestProvider. Derive post, distinct commenter, and comment link totals independently from the raw dataset JSON; verify the 3-post and 2-post fixtures.
 - The completeness warning fires only for the seeded post (16/18). The `variant` post is flagged. Warnings are persisted.
 - Idempotency: running twice for the same run_id leaves counts unchanged. Failure rollback test.
 - Invariants: no orphan commenters; cross-run links rejected.
@@ -47,6 +47,6 @@ Files: `backend/app/pipeline/{discovery.py, extraction.py, dedupe.py, runner.py}
 ### Implementation notes
 
 - Discovery keeps the newest record per normalized URL (undated posts last); the adapter still receives the original selected records to fetch comments. `none` is not a qualifying match per the PRD. Expected counts are stored in the existing `comment_count_reported` field.
-- “First” and “most recently seen” refer to provider output order: keep the first non-empty display name and last non-empty sanitized headline, and use the first sanitized comment excerpt and timestamp for each commenter–post pair. A merged group is an identity with more than one raw comment record, whether on the same or different posts.
-- There is no per-link count column. Keep one link per commenter–post pair; count all raw records in `posts.comments_retrieved` and the run summary, including repeated comments on the same post.
+- “First” and “most recently seen” refer to provider output order: keep the first non-empty display name and last non-empty sanitized headline. Mark missing profile URLs as weak even when a provider ID can deduplicate the commenter.
+- Preserve each comment excerpt and timestamp separately. A merged group is an identity with more than one raw comment record. Ranking counts distinct posts, not link rows.
 - The runner owns the transaction on a dedicated session. Rerun a record with `run_id=summary.run_id`; existing row IDs are retained for unchanged identities, posts, and links. A failed attempt rolls back all ingestion writes, then commits only failure metadata and a safe reason. On a failed rerun, the previous snapshot remains intact.

@@ -3,14 +3,15 @@ from dataclasses import dataclass
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.db.models import LABELED_TEST_DATASET, Run, new_id, utc_now
-from app.pipeline.discovery import POST_LIMIT, discover_posts, persist_posts
+from app.pipeline.discovery import discover_posts, persist_posts
 from app.pipeline.extraction import extract_comments
 from app.providers.base import DataProvider, ProviderDataError, ProviderNotConfigured
 from app.providers.registry import get_provider
 
 DEFAULT_PHRASE = "K12 B2B Sales"
-MAX_PHRASE_LENGTH = 200
+MAX_PHRASE_LENGTH = 120
 STAGES = ("phrase_input", "post_discovery", "commenter_extraction")
 SOURCE_BY_MODE = {"test": LABELED_TEST_DATASET, "api": "API", "supplied": "SUPPLIED"}
 
@@ -36,8 +37,8 @@ def normalize_phrase(phrase: str) -> str:
     normalized = " ".join(phrase.split())
     if not normalized:
         raise ValueError("Search phrase must not be empty.")
-    if len(normalized) > MAX_PHRASE_LENGTH:
-        raise ValueError(f"Search phrase must be at most {MAX_PHRASE_LENGTH} characters.")
+    if not 3 <= len(normalized) <= MAX_PHRASE_LENGTH:
+        raise ValueError(f"Search phrase must have 3–{MAX_PHRASE_LENGTH} characters.")
     return normalized
 
 
@@ -61,6 +62,7 @@ def run_stages_1_to_3(
     provider: DataProvider | None = None,
     *,
     run_id: str | None = None,
+    posts_per_run: int | None = None,
 ) -> RunSummary:
     """Run ingestion in one transaction; use a dedicated session without unrelated writes."""
     previous = session.get(Run, run_id) if run_id is not None else None
@@ -77,6 +79,18 @@ def run_stages_1_to_3(
     source = SOURCE_BY_MODE[mode]
     if previous is not None and (previous.mode, previous.phrase) != (mode, search_phrase):
         raise ValueError("A rerun must use the same phrase and provider mode.")
+    settings_limit = get_settings().posts_per_run
+    limit = (
+        posts_per_run
+        if posts_per_run is not None
+        else int(
+            previous.config_json.get("posts_per_run", settings_limit)
+            if previous
+            else settings_limit
+        )
+    )
+    if limit < 1:
+        raise ValueError("Post limit must be at least 1.")
 
     current_id = previous.id if previous is not None else new_id()
     created_at = previous.created_at if previous is not None else utc_now()
@@ -104,6 +118,7 @@ def run_stages_1_to_3(
         run.status = "running"
         run.finished_at = None
         run.warnings_json = []
+        run.config_json = {**(run.config_json or {}), "posts_per_run": limit}
         set_stage("running")
         session.add(run)
         session.flush()
@@ -111,13 +126,13 @@ def run_stages_1_to_3(
 
         stage = 2
         set_stage("running")
-        records, result = discover_posts(search_phrase, provider)
+        records, result = discover_posts(search_phrase, provider, limit)
         if result.data_source != source:
             raise ProviderDataError("Post data source does not match the provider mode.")
         run.data_source = result.data_source
         warnings.extend(result.warnings)
-        if len(records) < POST_LIMIT:
-            warnings.append(f"Requested {POST_LIMIT} posts; only {len(records)} are available.")
+        if len(records) < limit:
+            warnings.append(f"Requested {limit} posts; only {len(records)} are available.")
         posts = persist_posts(session, run.id, records)
         set_stage("completed")
 

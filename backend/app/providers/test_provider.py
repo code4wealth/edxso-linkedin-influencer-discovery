@@ -1,7 +1,5 @@
-import re
 from collections import Counter
 from collections.abc import Sequence
-from datetime import UTC, datetime
 from functools import cached_property
 from pathlib import Path
 from typing import Literal
@@ -15,15 +13,13 @@ from app.providers.base import (
     ProviderNotConfigured,
     sanitize_comment_fields,
 )
+from app.providers.common import match_phrase, posted_at_key
 from app.schemas.provider import (
     CommentRecord,
     NonEmptyText,
-    PhraseMatch,
     PostRecord,
     ProviderResult,
 )
-
-_HYPHENS = re.compile(r"[-\u2010-\u2015]")
 
 
 class _TestDataset(BaseModel):
@@ -52,24 +48,6 @@ class _TestDataset(BaseModel):
             if info.context is not None:
                 info.context["redaction_counts"].append(removed)
         return sanitized
-
-
-def _match_phrase(phrase: str, snippet: str) -> PhraseMatch:
-    if phrase and phrase in snippet:
-        return "exact"
-
-    def normalize(text: str) -> str:
-        return " ".join(_HYPHENS.sub("", text.casefold()).split())
-
-    normalized = normalize(phrase)
-    return "variant" if normalized and normalized in normalize(snippet) else "none"
-
-
-def _posted_at_key(post: PostRecord) -> tuple[bool, datetime]:
-    date = post.posted_at
-    if date is None:
-        return False, datetime.min.replace(tzinfo=UTC)
-    return True, date if date.tzinfo else date.replace(tzinfo=UTC)
 
 
 class TestProvider(DataProvider):
@@ -129,13 +107,13 @@ class TestProvider(DataProvider):
             raise ValueError("Post limit must be at least 1.")
         dataset, _ = self._snapshot
         result = ProviderResult(data_source=dataset.data_source)
-        posts = sorted(dataset.posts, key=_posted_at_key, reverse=True)[:limit]
+        posts = sorted(dataset.posts, key=posted_at_key, reverse=True)[:limit]
         if len(posts) < limit:
             result.warnings.append(f"Requested {limit} posts; only {len(posts)} are available.")
 
         matches: list[PostRecord] = []
         for post in posts:
-            match = _match_phrase(phrase.strip(), post.snippet)
+            match = match_phrase(phrase.strip(), post.snippet)
             if match != "exact":
                 result.warnings.append(f"{post.url}: phrase_match={match} (no exact match).")
             matches.append(post.model_copy(update={"phrase_match": match}))

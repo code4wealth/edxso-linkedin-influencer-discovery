@@ -39,7 +39,7 @@ def _persist_commenters(
         row.headline = group.headline
         row.profile_url = group.identity.profile_url
         row.provider_profile_id = group.provider_id
-        row.weak_identity = group.identity.weak
+        row.weak_identity = group.identity.profile_url is None
         row.is_test_record = run.data_source == LABELED_TEST_DATASET
         commenters[key] = row
     for stale in existing.values():
@@ -49,28 +49,28 @@ def _persist_commenters(
 
 
 def _persist_links(
-    session: Session, run_id: str, first_comments: dict[tuple[str, str], CommentRecord]
+    session: Session, run_id: str, desired: dict[tuple[str, str, str], CommentRecord]
 ) -> None:
-    existing: dict[tuple[str, str], PostCommentLink] = {}
+    existing: dict[tuple[str, str, str], PostCommentLink] = {}
     rows = (
         select(PostCommentLink).where(PostCommentLink.run_id == run_id).order_by(PostCommentLink.id)
     )
     for row in session.scalars(rows):
-        pair = row.commenter_id, row.post_id
-        if pair in existing or pair not in first_comments:
+        key = row.commenter_id, row.post_id, row.comment_hash
+        if key not in desired:
             session.delete(row)
         else:
-            existing[pair] = row
-    session.flush()  # Remove stale or legacy duplicate links before upserting their replacements.
+            existing[key] = row
+    session.flush()
 
-    for (commenter_id, post_id), comment in first_comments.items():
-        row = existing.get((commenter_id, post_id))
+    for (commenter_id, post_id, digest), comment in desired.items():
+        row = existing.get((commenter_id, post_id, digest))
         if row is None:
             row = PostCommentLink(run_id=run_id, commenter_id=commenter_id, post_id=post_id)
             session.add(row)
         row.comment_excerpt = comment.comment_text
         row.commented_at = utc_timestamp(comment.commented_at)
-        row.comment_hash = sha256(comment.comment_text.encode()).hexdigest()
+        row.comment_hash = digest
     session.flush()
 
 
@@ -124,18 +124,25 @@ def extract_comments(
 
     groups = group_commenters(comments)
     commenters = _persist_commenters(session, run, groups)
-    first_comments: dict[tuple[str, str], CommentRecord] = {}
+    links: dict[tuple[str, str, str], CommentRecord] = {}
+    occurrences: Counter[tuple[str, str, str]] = Counter()
     for key, group in groups.items():
         for comment in group.comments:
             pair = commenters[key].id, posts[comment.post_url].id
-            first_comments.setdefault(pair, comment)
-    _persist_links(session, run.id, first_comments)
+            excerpt = comment.comment_text
+            occurrence_key = (*pair, excerpt)
+            index = occurrences[occurrence_key]
+            occurrences[occurrence_key] += 1
+            # Preserve legacy hashes for first occurrences; keep even identical repeated rows.
+            material = f"{excerpt}\0{index}" if index else excerpt
+            links[(*pair, sha256(material.encode()).hexdigest())] = comment
+    _persist_links(session, run.id, links)
     _ensure_no_orphans(session, run.id)
     return ExtractionSummary(
         raw_comments=len(raw),
         commenters=len(commenters),
-        links=len(first_comments),
+        links=len(links),
         merged_groups=sum(len(group.comments) > 1 for group in groups.values()),
-        weak_identities=sum(group.identity.weak for group in groups.values()),
+        weak_identities=sum(row.weak_identity for row in commenters.values()),
         warnings=list(dict.fromkeys(warnings)),
     )

@@ -2,7 +2,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import PositiveInt, field_validator
+from pydantic import AliasChoices, Field, PositiveInt, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -13,16 +13,28 @@ class Settings(BaseSettings):
         env_file=PROJECT_ROOT / ".env", env_file_encoding="utf-8", extra="ignore"
     )
 
-    database_path: Path = Path("backend/data/edxso.sqlite3")
+    database_path: Path = Field(
+        default=Path("backend/data/edxso.sqlite3"),
+        validation_alias=AliasChoices("SQLITE_DB_PATH", "DATABASE_PATH", "database_path"),
+    )
     retention_days: PositiveInt = 30
     posts_per_run: PositiveInt = 5
     data_mode: Literal["api", "supplied", "test"] = "test"
     test_dataset_path: Path = Path("backend/data/test_dataset/dataset.json")
+    supplied_file_path: Path | None = None
+    frontend_origin: str = "http://localhost:3000"
+    comment_excerpt_max_chars: int = Field(default=280, ge=1, le=280)
+    data_provider_name: str = "licensed provider"
+    data_provider_base_url: str = ""
+    data_provider_api_key: SecretStr = SecretStr("")
+    data_provider_search_path: str = "/posts/search"
+    data_provider_comments_path: str = "/comments"
+    data_provider_field_mapping: dict[str, dict[str, str]] = Field(default_factory=dict)
 
-    @field_validator("database_path", "test_dataset_path")
+    @field_validator("database_path", "test_dataset_path", "supplied_file_path", mode="before")
     @classmethod
-    def resolve_project_path(cls, path: Path) -> Path:
-        return (PROJECT_ROOT / path).resolve()
+    def resolve_project_path(cls, path: Path | str | None) -> Path | None:
+        return (PROJECT_ROOT / path).resolve() if path else None
 
 
 @lru_cache

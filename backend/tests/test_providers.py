@@ -232,11 +232,9 @@ def test_registry_respects_mode_and_dataset_settings(
     get_settings.cache_clear()
     try:
         assert Settings().test_dataset_path == path
-        with pytest.raises(NotImplementedError, match="Implemented in Step 3"):
-            get_provider()
+        assert get_provider().name == "api"
         assert not get_provider("test").is_configured()
-        with pytest.raises(NotImplementedError, match="Implemented in Step 3"):
-            get_provider("supplied")
+        assert get_provider("supplied").name == "supplied"
         with pytest.raises(ValueError, match="Unknown data mode"):
             get_provider("other")
     finally:
