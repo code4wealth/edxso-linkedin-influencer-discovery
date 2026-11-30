@@ -13,6 +13,9 @@ type PersonaLabel = Literal[
     "decision_maker_connector",
     "other",
 ]
+type NonMatchReason = Literal[
+    "unrelated_work", "general_participation", "school_adjacent", "keywords_without_role"
+]
 
 
 class Evidence(BaseModel):
@@ -44,6 +47,7 @@ class CommenterAnalysis(BaseModel):
     comment_substance: FiniteFloat
     evidence: list[Evidence] = Field(max_length=12)
     uncertainty_notes: str | None
+    non_match_reason: NonMatchReason | None = None
 
     @field_validator("llm_persona_score", "role_confidence", "comment_substance")
     @classmethod

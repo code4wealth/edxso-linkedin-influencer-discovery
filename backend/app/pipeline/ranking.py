@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass
 
 from pydantic import ValidationError
@@ -13,6 +14,12 @@ from app.pipeline.analysis import analysis_inputs, run_commenters
 from app.schemas.analysis import Evidence
 
 REACH_WEIGHTS = (0.0, 0.4, 0.75, 1.0)
+_NON_MATCH_DETAILS = {
+    "unrelated_work": "describes work outside education, not a K–12 role",
+    "general_participation": "shows participation, not responsibility for school decisions",
+    "school_adjacent": "describes education-adjacent work, not a demonstrated target school role",
+    "keywords_without_role": "uses topic keywords without identifying a school-ecosystem role",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +66,11 @@ def calculate_scores(
     return ScoreComponents(persona_fit, reach, engagement)
 
 
+def _excerpt(field: str, text: str) -> Evidence | None:
+    prefix = re.match(r"\S+(?:\s+\S+){0,24}", text[:280].strip())
+    return Evidence(field=field, quote=prefix[0]) if prefix else None
+
+
 def _evidence_options(row: Commenter, item: AnalysisInput) -> list[Evidence]:
     options = []
     raw = row.evidence_json.get("evidence", [])
@@ -72,11 +84,11 @@ def _evidence_options(row: Commenter, item: AnalysisInput) -> list[Evidence]:
             options.append(candidate)
     if options:
         return options
-    if item.headline:
-        return [Evidence(field="headline", quote=" ".join(item.headline[:280].split()[:25]))]
-    for excerpt in item.comments:
-        if excerpt:
-            return [Evidence(field="comment", quote=" ".join(excerpt.split()[:25]))]
+    if headline := _excerpt("headline", item.headline):
+        return [headline]
+    for comment in item.comments:
+        if excerpt := _excerpt("comment", comment):
+            return [excerpt]
     return []
 
 
@@ -84,6 +96,7 @@ def _explanation(
     row: Commenter,
     score: ScoreComponents,
     evidence: Evidence | None,
+    headline: Evidence | None,
     distinct_posts: int,
     post_count: int,
 ) -> str:
@@ -96,6 +109,26 @@ def _explanation(
             f"embeddings and repeat engagement ({citation}). "
             f"They commented on {distinct_posts} of {post_count} posts."
         )
+    engagement = f"They commented on {distinct_posts} of {post_count} posts"
+    if row.persona_label == "other":
+        source = headline or evidence
+        reason = row.signals_json.get("non_match_reason")
+        detail = _NON_MATCH_DETAILS.get(reason) if headline and isinstance(reason, str) else None
+        if source:
+            label = "The headline" if headline else "The available comment excerpt"
+            detail = (
+                detail or "does not establish a school leadership, advisory, or purchasing role"
+            )
+            summary = f"{label} “{source.quote}” {detail}."
+        else:
+            summary = "No usable headline or comment establishes a school-ecosystem role."
+        if score.multi_school_reach:
+            context = f"with {score.multi_school_reach:g} points for multi-school reach"
+        elif score.engagement_depth:
+            context = f"with {score.engagement_depth:g} engagement points but no reach points"
+        else:
+            context = "with no points for engagement or multi-school reach"
+        return f"{summary} {engagement}, {context}."
     details = [
         f"{label}: “{value}”"
         for label, value in (("role", row.role), ("organization", row.organization))
@@ -105,9 +138,19 @@ def _explanation(
     if details:
         persona += f" ({', '.join(details)})"
     component, points = score.strongest()
+    headline_context = (
+        f"; profile headline: “{headline.quote}”"
+        if headline and (not evidence or evidence.field != "headline")
+        else ""
+    )
+    reach_context = (
+        "; the supplied text did not establish multi-school reach"
+        if not row.multi_school_level
+        else ""
+    )
     return (
-        f"Persona: {persona}; top score component: {component} ({points:.2f} points); {citation}. "
-        f"They commented on {distinct_posts} of {post_count} posts."
+        f"Persona: {persona}; top score component: {component} ({points:.2f} points); "
+        f"{citation}{headline_context}. {engagement}{reach_context}."
     )
 
 
@@ -177,7 +220,14 @@ def rank_run(
             row.multi_school_reach = score.multi_school_reach
             row.engagement_depth = score.engagement_depth
             row.total_score = score.total
-            row.explanation = _explanation(row, score, evidence, engaged, post_count)
+            row.explanation = _explanation(
+                row,
+                score,
+                evidence,
+                _excerpt("headline", inputs[row.id].headline),
+                engaged,
+                post_count,
+            )
 
         people.sort(
             key=lambda row: (

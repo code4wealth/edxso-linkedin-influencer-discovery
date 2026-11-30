@@ -70,6 +70,8 @@ def _persist(row: Commenter, result: CommenterAnalysis | None) -> None:
     row.signals_json = (
         {"school_ecosystem_signals": result.school_ecosystem_signals} if result else {}
     )
+    if result and result.non_match_reason:
+        row.signals_json = {**row.signals_json, "non_match_reason": result.non_match_reason}
     row.evidence_json = (
         {"evidence": [entry.model_dump() for entry in result.evidence]} if result else {}
     )

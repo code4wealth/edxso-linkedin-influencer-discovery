@@ -16,6 +16,11 @@ SYSTEM_PROMPT = (
     "comment text (at most 25 words per quote). Scores/confidence range from 0 to 1; "
     "multi_school_level: 0 single school or no reach, 1 several schools at one org, "
     "2 school network, 3 cross-school advisor. Report concrete public signals only."
+    " For a persona other than other, include a quote supporting that persona. For other, set "
+    "non_match_reason only if a headline quote supports it: unrelated_work (work outside "
+    "education), general_participation (participation without a relevant role), school_adjacent "
+    "(education-related work without evidence of the target role), or keywords_without_role "
+    "(topic terms but no role). Otherwise set it to null."
     "\nSchema per array entry: "
     + json.dumps(BatchClassification.model_json_schema(), sort_keys=True)
 )

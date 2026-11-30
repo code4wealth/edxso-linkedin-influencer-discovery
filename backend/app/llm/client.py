@@ -134,6 +134,21 @@ def ground_analysis(analysis: CommenterAnalysis, item: AnalysisInput) -> Comment
         cleaned for signal in analysis.school_ecosystem_signals if (cleaned := _clean_note(signal))
     ]
     penalty = 0.2 if len(evidence) != len(analysis.evidence) else 0
+    unsupported_persona = analysis.persona_label != "other" and not evidence
+    if unsupported_persona:
+        return analysis.model_copy(
+            update={
+                **facts,
+                "persona_label": "other",
+                "llm_persona_score": 0.0,
+                "multi_school_level": 0,
+                "school_ecosystem_signals": [],
+                "evidence": [],
+                "role_confidence": 0.0,
+                "non_match_reason": None,
+                "uncertainty_notes": "The proposed persona had no verified quotation.",
+            }
+        )
     return analysis.model_copy(
         update={
             **facts,
@@ -141,6 +156,12 @@ def ground_analysis(analysis: CommenterAnalysis, item: AnalysisInput) -> Comment
             "school_ecosystem_signals": signals,
             "role_confidence": max(0, analysis.role_confidence - penalty),
             "uncertainty_notes": _clean_note(analysis.uncertainty_notes),
+            "non_match_reason": (
+                analysis.non_match_reason
+                if analysis.persona_label == "other"
+                and any(e.field == "headline" for e in evidence)
+                else None
+            ),
         }
     )
 

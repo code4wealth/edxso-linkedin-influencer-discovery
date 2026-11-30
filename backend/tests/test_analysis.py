@@ -12,6 +12,7 @@ from app.llm.prompts import ANCHORS, AnalysisInput, classification_prompt
 from app.pipeline.analysis import analyze_run
 from app.pipeline.ranking import rank_run
 from app.pipeline.runner import run_stages_1_to_3
+from app.providers.supplied_provider import SuppliedProvider
 from app.providers.test_provider import TestProvider
 
 pytestmark = pytest.mark.usefixtures("block_sockets")
@@ -142,6 +143,90 @@ def test_malformed_retried_once_then_needs_review(
     assert all(row.needs_review and row.embedding_similarity is not None for row in people)
     client.call_count = 0
     assert analyze_run(db, run_id, client) == 50 and client.call_count == 0
+
+
+def test_analysis_persists_explicit_organization_and_location(
+    db: Session, model_run: tuple[str, LlmClient, FakeModel]
+) -> None:
+    _, original, fake = model_run
+    phrase, url = "K12 B2B Sales", "https://example.invalid/post/profile-facts"
+    headline = "Head of Operations at Fixture Learning Trust | Bristol"
+    provider = SuppliedProvider(
+        {
+            "phrase": phrase,
+            "posts": [{"url": url, "author_name": "Fixture author", "snippet": phrase}],
+            "comments": [
+                {
+                    "post_url": url,
+                    "commenter_name": "Fictional team lead",
+                    "headline": headline,
+                    "comment_text": "We compared campus enrollment plans.",
+                }
+            ],
+        }
+    )
+    run_id = run_stages_1_to_3(db, provider=provider, posts_per_run=1).run_id
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        response = fake(request)
+        if request.url.path.endswith("/embeddings"):
+            return response
+        result = json.loads(response.json()["choices"][0]["message"]["content"])[0]
+        assert result["role"] == headline
+        result.update(
+            role="Head of Operations", organization="Fixture Learning Trust", location="Bristol"
+        )
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": json.dumps([result])}}]}
+        )
+
+    client = LlmClient(
+        db, run_id, settings=original.settings, transport=httpx.MockTransport(respond)
+    )
+    assert analyze_run(db, run_id, client) == 0
+    person = db.scalar(select(Commenter).where(Commenter.run_id == run_id))
+    assert (person.role, person.organization, person.location) == (
+        "Head of Operations",
+        "Fixture Learning Trust",
+        "Bristol",
+    )
+
+
+@pytest.mark.parametrize("evidence_case", ["empty", "wrong_source", "comment"])
+def test_positive_persona_requires_verified_quote(
+    model_run: tuple[str, LlmClient, FakeModel], evidence_case: str
+) -> None:
+    _, client, fake = model_run
+    headline, comment = "Works across campuses", "I oversee five campuses"
+    evidence = {
+        "empty": [],
+        "wrong_source": [{"field": "headline", "quote": comment}],
+        "comment": [{"field": "comment", "quote": comment}],
+    }[evidence_case]
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        payload = fake(request).json()
+        message = payload["choices"][0]["message"]
+        result = json.loads(message["content"])[0]
+        result.update(
+            persona_label="network_operator",
+            llm_persona_score=0.9,
+            multi_school_level=2,
+            school_ecosystem_signals=["school network"],
+            evidence=evidence,
+        )
+        message["content"] = json.dumps([result])
+        return httpx.Response(200, json=payload)
+
+    client.transport = httpx.MockTransport(respond)
+    result = client.classify({"id": AnalysisInput(headline, (comment,), ())})["id"]
+    assert result is not None and result.role == headline
+    if evidence_case == "comment":
+        assert result.persona_label == "network_operator" and result.role_confidence == 1
+    else:
+        assert result.persona_label == "other" and result.role_confidence == 0
+        assert result.llm_persona_score == result.multi_school_level == 0
+        assert not (result.evidence or result.school_ecosystem_signals)
 
 
 @pytest.mark.parametrize(

@@ -94,7 +94,9 @@ class Commenter(Base):
     organization: Mapped[str | None]
     location: Mapped[str | None]
     persona_label: Mapped[str | None]
-    signals_json: Mapped[dict[str, bool | list[str]]] = mapped_column(JSON, default=dict)
+    signals_json: Mapped[dict[str, bool | float | str | list[str]]] = mapped_column(
+        JSON, default=dict
+    )
     evidence_json: Mapped[dict[str, list[dict[str, str]]]] = mapped_column(JSON, default=dict)
     embedding_similarity: Mapped[float | None] = mapped_column(Float)
     best_anchor: Mapped[str | None]
