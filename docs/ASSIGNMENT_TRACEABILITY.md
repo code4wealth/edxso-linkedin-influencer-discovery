@@ -1,6 +1,6 @@
 # Assignment traceability
 
-Verified locally: **PASS** for 87 offline pytest tests, Ruff lint/format, npm lint/build, browser smoke with mocked models, and CLI audit (7/7).
+Verified locally: 109 offline pytest tests passed, as did Ruff lint/format, npm lint/build, and CLI audit (10/10). The earlier browser smoke used mocked models; see the [technical note](../TECHNICAL_NOTE.md) for live synthetic measurements and remaining gaps.
 
 ## Deliverables
 
@@ -16,21 +16,21 @@ Verified locally: **PASS** for 87 offline pytest tests, Ruff lint/format, npm li
 
 | # | Result | Evidence |
 | --- | --- | --- |
-| 1 | PASS | Live CLI completed in 111 seconds and printed summary with review warning; `test_cli_runs_and_audits_then_purges` covers the offline path. |
+| 1 | PASS | The bounded live CLI completed and printed the labeled run summary; `test_cli_runs_and_audits_then_purges` covers the offline path. |
 | 2 | PASS | Live run stored 5 labeled posts; `test_discovery_returns_five_recent_labeled_posts`. |
 | 3 | PASS | `test_exports_preserve_snapshot_and_traceability` checks the three-post commenter in DB, CSV and JSON. |
 | 4 | PASS | Live DB audit clean; same integrity test reconciles link counts and IDs. |
-| 5 | FAIL live; PASS mocked | `test_analysis_batched_grounded_and_cached` verifies structured fields and evidence; live chat returned no usable classifications and used review fallback for all 50. Missing fields display as Unknown in the UI. |
-| 6 | FAIL live separation; PASS reproducibility | `test_formula_and_calibration`, `test_ranking_uses_distinct_posts_then_name_and_reproduces_stored_totals`, and export reconciliation. The live fallback did not establish clear persona vs. irrelevant vendor separation. |
-| 7 | FAIL live; PASS mocked | `test_semantic_only_advisor_outranks_keyword_stuffing`; live advisor and vendor tied at 50.00, ranks 17 and 18. |
+| 5 | PASS initial synthetic; BLOCKED on rerun | The initial live run classified 50/50; the latest rerun classified 40/50 after provider limits and a timeout. A mocked supplied profile verifies named organisation and city. |
+| 6 | PASS synthetic | `test_formula_and_calibration`, `test_ranking_uses_distinct_posts_then_name_and_reproduces_stored_totals`, and export reconciliation. The live Stage A advisor outranked the unrelated vendor. |
+| 7 | PASS synthetic | `test_semantic_only_advisor_outranks_keyword_stuffing`; see the [technical note](../TECHNICAL_NOTE.md) for measured live ranks. |
 | 8 | PASS | `test_explanations_filter_unsupported_evidence_and_facts`; no invented citation when source evidence is absent. |
 | 9 | PASS | Local browser smoke with mocked models checked the source banner, six stages, five posts, 50 ranked rows, expandable excerpts/HTTPS links, and both export attachment URLs. `test_exports_preserve_snapshot_and_traceability` verifies both downloads against DB and CLI bytes. |
-| 10 | PASS | CLI audit 7/7 and review of runtime network paths. |
+| 10 | PASS | CLI audit 10/10 and review of runtime network paths. |
 | 11 | PASS | `test_csv_round_trip_keeps_multiple_comments_and_safe_quoting` runs CLI with supplied JSON; `test_api_explicit_paths_and_waiting_upload` checks inline/later upload and unconfigured API rejection. |
 | 12 | PASS | `test_discovery_returns_five_recent_labeled_posts` and `test_supplied_limits_to_recent_matching_posts`; UI displays `exact\|variant\|none` per override. |
 | 13 | PASS | `test_pipeline_matches_independent_raw_fixture_counts` and `test_export.py` verify stored counts, incomplete retrieval warning and export fields; UI shows both reported and expected aliases. |
 | 14 | PASS | `decision_maker_connector` in `prompts.py`, `schemas/analysis.py`, and `test_fixture_seeded_identity_cases_and_synthetic_names`. |
-| 15 | FAIL full demo verification | Six-heading technical note complete; seven-minute script provided. No uninterrupted timed live walkthrough with working chat or real authorized input was established. |
+| 15 | BLOCKED for final recording | Six-heading technical note and seven-minute recording plan complete. No real authorized input or uninterrupted recorded walkthrough was supplied. |
 
 ## Compliance checklist (items 1–9)
 

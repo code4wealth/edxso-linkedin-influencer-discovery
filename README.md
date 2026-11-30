@@ -33,6 +33,8 @@ npm run dev -- --hostname 127.0.0.1
 
 Open <http://localhost:3000>. FastAPI docs are at <http://localhost:8000/docs>; `/health` is a liveness check. Keep both services local; there is no production authentication. For a production frontend build, set `NEXT_PUBLIC_API_BASE_URL` **before** `npm run build`.
 
+If the default ports are occupied, choose unused local ports: change Uvicorn's `--port`, add `--port PORT` to the Next.js command, point `NEXT_PUBLIC_API_BASE_URL` at the new API URL, and set `FRONTEND_ORIGIN` for the backend to the exact browser origin.
+
 On macOS/Linux, copy `.env.example` to `.env` only if it does not exist, then run the same backend commands from `backend/` using `python3 -m venv .venv`, `source .venv/bin/activate`, and `python` instead of the Windows executable path. For the frontend, use `export NEXT_PUBLIC_API_BASE_URL=http://localhost:8000` before the same npm commands.
 
 ### Environment variables
@@ -41,7 +43,7 @@ Backend `Settings` always loads the **repository-root `.env`**; environment vari
 
 | Settings | Purpose |
 | --- | --- |
-| `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` | Primary OpenAI-compatible chat; for Gemini use `https://generativelanguage.googleapis.com/v1beta/openai/` and [`gemini-3.8-flash`](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash). |
+| `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` | Primary OpenAI-compatible chat. The synthetic live check used `https://api.groq.com/openai/v1` with [`openai/gpt-oss-120b`](https://console.groq.com/docs/model/openai/gpt-oss-120b), if available to your project. For Gemini use `https://generativelanguage.googleapis.com/v1beta/openai/` and an available Gemini chat model. |
 | `LLM_FALLBACK_BASE_URL`, `LLM_FALLBACK_API_KEY`, `LLM_FALLBACK_MODEL` | Optional chat provider; set all three or leave them blank. For example, `https://api.groq.com/openai/v1` and [`llama-3.3-70b-versatile`](https://console.groq.com/docs/models) if available to your Groq account. Use only providers authorized to process the input. |
 | `EMBEDDING_BASE_URL`, `EMBEDDING_API_KEY`, `EMBEDDING_MODEL` | Embeddings; same Gemini base URL, model `gemini-embedding-001`. |
 | `LLM_BATCH_SIZE`, `LLM_USE_RESPONSE_FORMAT`, `LLM_MAX_CALLS`, `EXPLAIN_WITH_LLM` | Chat batch size (5), JSON response format hint (on), optional per-run HTTP call cap, and optional evidence selection (off). |
@@ -65,7 +67,8 @@ Backend `Settings` always loads the **repository-root `.env`**; environment vari
 From `backend/` with the virtual environment active (or substitute `.\.venv\Scripts\python.exe`):
 
 ```powershell
-python -m cli run --phrase "K12 B2B Sales" --mode test --posts 5 --top 25 --export-dir ./exports
+$env:LLM_MAX_CALLS = '30' # optional per-run cap, including embeddings and retries
+python -m cli run --phrase "K12 B2B Sales" --mode test --posts 5 --top 50 --export-dir ./exports
 python -m cli run --phrase "K12 B2B Sales" --mode supplied --supplied-file PATH
 python -m cli run --phrase "K12 B2B Sales" --mode api
 python -m cli export --run-id ID --format both --out ./exports  # csv, json, or both
@@ -90,7 +93,11 @@ erDiagram
 
 ## Limitations and deliverables
 
+**Latest live synthetic check:** Groq chat with Gemini embeddings produced 5 posts, 50 commenters, and 76 comment links in 112.10 seconds using 18 of 30 allowed model calls. It classified 40/50 (19 populated roles, no named organisations or locations); 10 need review after rate limits and a connection timeout. The advisor ranked #4, the keyword-stuffed vendor #43, and the furniture technician #37. The rerun did not meet the 45/50 acceptance gate. See the [technical note](TECHNICAL_NOTE.md) for the earlier passing synthetic run and the evidence review. Neither run used real LinkedIn data.
+
 Coverage depends on the authorized input. Reported counts expose gaps but cannot recover missing comments. Scores estimate relevance, not verified roles or influence. Check `needs_review` results before using them. Regex redaction is not anonymization. Local SQLite and in-process background tasks are not a durable multi-user service; schedule purge externally if you need automatic retention enforcement.
+
+**Real data: awaiting a lawfully obtained file.** Keep inputs under ignored `real-data/` and all exports under an ignored `exports/` directory. Use a licensed vendor or an authorized file, document the purpose and lawful basis, obtain consent when required, and verify permission for third-party model processing and recording. Use the configured retention period (30 days by default) for DB runs and separately remove downloads and backups. Do not expose this local app publicly without authentication, authorization, a persistent job queue, and scheduled retention.
 
 - App: [`frontend/`](frontend/) and [`backend/`](backend/); migrations under [`backend/migrations/`](backend/migrations/).
 - [Technical note](TECHNICAL_NOTE.md), [demo script](docs/DEMO.md), and [acceptance and compliance evidence](docs/ASSIGNMENT_TRACEABILITY.md).

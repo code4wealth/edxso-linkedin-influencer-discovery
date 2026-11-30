@@ -9,6 +9,7 @@
 *.sqlite3
 *.sqlite3-*
 exports/
+/real-data/
 /backend/data/supplied/*
 !/backend/data/supplied/template.json
 
@@ -24,6 +25,3 @@ frontend/node_modules/
 frontend/.next/
 frontend/*.tsbuildinfo
 frontend/next-env.d.ts
-
-backend/data/supplied/my_real.json
-exports/
