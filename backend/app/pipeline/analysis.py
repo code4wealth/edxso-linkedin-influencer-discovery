@@ -74,7 +74,9 @@ def _persist(row: Commenter, result: CommenterAnalysis | None) -> None:
     row.uncertainty_notes = result.uncertainty_notes if result else "Classification needs review."
 
 
-def analyze_run(session: Session, run_id: str, client: LlmClient | None = None) -> int:
+def analyze_run(
+    session: Session, run_id: str, client: LlmClient | None = None, *, commit: bool = True
+) -> int:
     """Persist analysis and its run-scoped cache; return the number needing review."""
     run, people = run_commenters(session, run_id)
     if client is None:
@@ -101,8 +103,12 @@ def analyze_run(session: Session, run_id: str, client: LlmClient | None = None) 
         statuses.pop("ranking", None)
         run.stage = 4
         run.stage_statuses = statuses
-        session.commit()
+        if commit:
+            session.commit()
+        else:
+            session.flush()
         return review_count
     except Exception:
-        session.rollback()
+        if commit:
+            session.rollback()
         raise

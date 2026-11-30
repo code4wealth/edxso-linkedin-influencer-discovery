@@ -54,14 +54,7 @@ def test_settings_reject_nonpositive_values(name: str, monkeypatch: pytest.Monke
         Settings(_env_file=None)
 
 
-def test_cli_lists_all_stubs() -> None:
+def test_cli_lists_all_commands() -> None:
     result = CliRunner().invoke(cli_app, ["--help"])
     assert result.exit_code == 0
     assert all(name in result.output for name in ("run", "export", "list-runs", "purge", "audit"))
-
-
-@pytest.mark.parametrize("command", ["run", "export", "list-runs", "purge", "audit"])
-def test_cli_stubs_do_not_report_success(command: str) -> None:
-    result = CliRunner().invoke(cli_app, [command])
-    assert result.exit_code == 1
-    assert "not implemented" in result.output

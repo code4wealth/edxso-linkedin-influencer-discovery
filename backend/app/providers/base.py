@@ -21,6 +21,17 @@ class ProviderDataError(ValueError):
     """A provider input does not satisfy the adapter contract."""
 
 
+def redact_contacts(text: str) -> tuple[str, int]:
+    text, emails = _EMAIL.subn(" ", text)
+    text, phones = _PHONE.subn(" ", text)
+    return text, emails + phones
+
+
+def contains_contacts(text: str, *, identifier: bool = False) -> bool:
+    # Numeric media/profile IDs are not contact phone numbers.
+    return bool(_EMAIL.search(text) or (not identifier and _PHONE.search(text)))
+
+
 class DataProvider(ABC):
     name: str
 
@@ -54,10 +65,9 @@ def sanitize_comment_fields(raw: Mapping[str, object]) -> tuple[dict[str, object
             for char in value
             if char.isspace() or unicodedata.category(char) not in {"Cc", "Cf"}
         )
-        value, email_count = _EMAIL.subn(" ", value)
-        value, phone_count = _PHONE.subn(" ", value)
+        value, count = redact_contacts(value)
         value = " ".join(value.split())
         limit = get_settings().comment_excerpt_max_chars
         sanitized[field] = value[:limit].rstrip() if field == "comment_text" else value
-        redactions += email_count + phone_count
+        redactions += count
     return sanitized, redactions

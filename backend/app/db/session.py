@@ -12,7 +12,9 @@ from app.config import get_settings
 
 def create_database_engine(database_path: Path) -> Engine:
     database_path.parent.mkdir(parents=True, exist_ok=True)
-    engine = create_engine(URL.create("sqlite+pysqlite", database=str(database_path)))
+    engine = create_engine(
+        URL.create("sqlite+pysqlite", database=str(database_path)), hide_parameters=True
+    )
 
     @event.listens_for(engine, "connect")
     def enable_foreign_keys(connection: Connection, _record: ConnectionPoolEntry) -> None:

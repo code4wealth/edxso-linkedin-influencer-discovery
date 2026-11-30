@@ -1,7 +1,7 @@
 import json
 from collections.abc import Callable, Sequence
 from hashlib import sha256
-from time import sleep
+from time import monotonic, sleep
 from typing import Literal
 
 import httpx
@@ -116,6 +116,7 @@ class LlmClient:
         self.wait = wait
         self.max_calls = max_calls
         self.call_count = 0
+        self.deadline: float | None = None
 
     def _service(self, kind: Service) -> tuple[httpx.URL, str, str]:
         settings = self.settings
@@ -156,13 +157,16 @@ class LlmClient:
         endpoint, key, model = self._service(service)
         headers = {"Authorization": f"Bearer {key}"}
         for attempt in range(3):
+            remaining = self.deadline - monotonic() if self.deadline is not None else 15.0
+            if remaining <= 0:
+                raise LlmClientError("Model deadline exceeded.")
             if self.max_calls is not None and self.call_count >= self.max_calls:
                 raise LlmClientError("Model request budget exhausted.")
             self.call_count += 1
             try:
                 with httpx.Client(
                     transport=self.transport,
-                    timeout=15,
+                    timeout=min(15, remaining),
                     trust_env=False,
                     follow_redirects=False,
                 ) as client:

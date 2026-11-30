@@ -1,0 +1,128 @@
+from datetime import timedelta
+from pathlib import Path
+from time import monotonic
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+from typer.testing import CliRunner
+
+from app.audit import audit_checks, source_is_compliant
+from app.db.models import Commenter, LlmCacheEntry, Post, PostCommentLink, Run, utc_now
+from app.main import app
+from app.pipeline import orchestrator
+from app.pipeline.orchestrator import PipelineError, create_run, run_pipeline
+from cli import app as cli_app
+
+pytestmark = pytest.mark.usefixtures("fake_services")
+
+
+def supplied_data() -> dict:
+    url = "https://example.invalid/post/1"
+    return {
+        "posts": [{"url": url, "author_name": "Fixture", "snippet": "K12 B2B Sales"}],
+        "comments": [
+            {
+                "post_url": url,
+                "commenter_name": "Fixture",
+                "comment_text": "I ran campus operations",
+            }
+        ],
+    }
+
+
+def test_api_explicit_paths_and_waiting_upload() -> None:
+    with TestClient(app) as client:
+        assert client.get("/health").json() == {"status": "ok"}
+        assert set(row["mode"] for row in client.get("/api/providers").json()) == {
+            "test",
+            "api",
+            "supplied",
+        }
+        assert client.post("/api/runs", json={"mode": "test", "phrase": " x "}).status_code == 422
+        assert client.post("/api/runs", json={"mode": "api"}).status_code == 400
+        created = client.post("/api/runs", json={"mode": "supplied"})
+        assert created.status_code == 202
+        path = f"/api/runs/{created.json()['run_id']}"
+        assert client.get(path).json()["status"] == "awaiting_data"
+        assert client.get(f"{path}/posts").json() == []
+        assert client.post(f"{path}/supplied", json=supplied_data()).status_code == 202
+        assert client.post(f"{path}/supplied", json=supplied_data()).status_code == 409
+        detail = client.get(path).json()
+        assert detail["data_source"] == "SUPPLIED" and detail["status"] == "completed"
+        assert list(detail["stage_statuses"].values()) == ["completed"] * 5
+        post = client.get(f"{path}/posts").json()[0]
+        assert post["comments_retrieved"] == 1 and post["expected_comment_count"] is None
+        ranked = client.get(f"{path}/commenters?min_score=0&persona=other&limit=1").json()
+        assert len(ranked) == 1 and ranked[0]["posts"][0]["url"] == post["url"]
+        assert client.get(f"{path}/commenters?limit=0").status_code == 422
+        inline = client.post(
+            "/api/runs", json={"mode": "supplied", "supplied_data": supplied_data()}
+        )
+        assert inline.status_code == 202 and len(client.get("/api/runs").json()) == 2
+        assert client.delete(path).status_code == 204 and client.get(path).status_code == 404
+
+
+def test_pipeline_atomic_failure_and_no_payload_leak(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("UNTRUSTED FULL COMMENT")
+
+    run_id = create_run(db, "K12 B2B Sales", "test")
+    monkeypatch.setattr(orchestrator, "rank_run", fail)
+    with pytest.raises(PipelineError, match="Pipeline could not complete"):
+        run_pipeline(db, run_id=run_id)
+    run = db.get(Run, run_id)
+    assert run.status == "failed" and run.stage_statuses["ranking"] == "failed"
+    assert "UNTRUSTED" not in str(run.warnings_json)
+    for table in (Post, Commenter, PostCommentLink, LlmCacheEntry):
+        assert db.scalar(select(func.count()).select_from(table)) == 0
+
+
+def test_cli_runs_and_audits_then_purges(db: Session) -> None:
+    runner = CliRunner()
+    started = monotonic()
+    run = runner.invoke(cli_app, ["run", "--mode", "test", "--top", "5"])
+    assert run.exit_code == 0, run.output
+    assert monotonic() - started < 120
+    assert "LABELED_TEST_DATASET" in run.output and "Posts: 5" in run.output
+    run_id = db.scalars(select(Run.id)).one()
+    assert run_id in runner.invoke(cli_app, ["list-runs"]).output
+    clean = runner.invoke(cli_app, ["audit"])
+    assert clean.exit_code == 0, clean.output
+    person = db.scalars(select(Commenter).where(Commenter.rank == 1)).one()
+    person.headline, person.rank = "Contact fake@example.invalid or 555-1212", 99
+    db.commit()
+    result = runner.invoke(cli_app, ["audit"])
+    assert result.exit_code == 1
+    assert (
+        "FAIL | Ranks contiguous" in result.output and "FAIL | No emails or phones" in result.output
+    )
+    assert "fake@example.invalid" not in result.output
+    deleted = runner.invoke(cli_app, ["purge", "--run-id", run_id])
+    assert deleted.exit_code == 0 and "Deleted runs: 1" in deleted.output
+    for table in (Run, Post, Commenter, PostCommentLink, LlmCacheEntry):
+        assert db.scalar(select(func.count()).select_from(table)) == 0
+
+
+def test_audit_and_age_purge(db: Session, tmp_path: Path) -> None:
+    backend = tmp_path / "backend"
+    app_folder = backend / "app"
+    app_folder.mkdir(parents=True)
+    (backend / "pyproject.toml").write_text("[project]\ndependencies = []", encoding="utf-8")
+    code = app_folder / "sample.py"
+    code.write_text("import playwright", encoding="utf-8")
+    assert not source_is_compliant(tmp_path)
+    code.write_text('from httpx import get\nget("https://www.linkedin.com/feed")', encoding="utf-8")
+    assert not source_is_compliant(tmp_path)
+
+    run_id = create_run(db, "K12 B2B Sales", "supplied", awaiting_data=True)
+    row = db.get(Run, run_id)
+    row.created_at = utc_now() - timedelta(days=8)
+    db.add(Commenter(run_id=run_id, identity_key="orphan", display_name="Fixture"))
+    db.commit()
+    assert not next(check for check in audit_checks(db) if "orphan" in check.name).passed
+    with TestClient(app) as client:
+        assert client.post("/api/purge", json={"older_than_days": 7}).json() == {"deleted": 1}

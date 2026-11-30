@@ -2,7 +2,7 @@
 
 ## 1. System Architecture
 
-The Python pipeline runs ingestion, analysis, and ranking as separate stages keyed by a SQLite run ID. `DataProvider` is the only post and comment input. One commenter row can have many links; each link preserves a comment excerpt and points to its post in the same run. The FastAPI scaffold currently exposes a health check only.
+The FastAPI and Typer interfaces share one orchestrator keyed by a SQLite run ID. Ingestion, analysis, and ranking commit together. On failure, data rolls back and the run keeps the failed stage and a safe error. API jobs and live progress are process-local, not a durable queue. `DataProvider` is the only post and comment input. One commenter row can have many links; each link preserves a comment excerpt and points to its post in the same run.
 
 ## 2. Data Retrieval and LinkedIn API Limitations
 
@@ -14,12 +14,12 @@ Embeddings use sanitized headlines and comment excerpts. The maximum cosine agai
 
 ## 4. Privacy and Data Protection
 
-Adapters remove emails and phone numbers from headlines and comment text and cap stored excerpts at 280 characters. Model inputs omit display names and profile links as fields. The run-scoped cache stores validated results and embeddings, not request or response bodies. Deleting a run cascades to its data and cache. The retention setting exists, but automatic expiry and the purge command are not yet implemented. Keep credentials in the ignored `.env` and use endpoints authorized to process the input.
+Adapters remove emails and phone numbers from headlines and comment text and cap stored excerpts at 280 characters. Model inputs omit display names and profile links as fields. The run-scoped cache stores validated results and embeddings, not request or response bodies. Deleting a run cascades to its data and cache. Until purge is scheduled externally, apply `RETENTION_DAYS` with `python -m cli purge` or `POST /api/purge`. Keep credentials in the ignored `.env` and use endpoints authorized to process the input.
 
 ## 5. Limitations
 
-Coverage depends on the supplied export or vendor response. A reported count can surface missing comments but cannot recover them. Regex redaction is not anonymization. Missing profile URLs are flagged even when a vendor ID is available; name/headline matching can merge or split identities incorrectly. The scores are outreach relevance estimates, not verified roles or relationships. Vendor API and model tests are mocked; CLI orchestration, exports, and the results UI are future work.
+Coverage depends on the supplied export or vendor response. A reported count can surface missing comments but cannot recover them. Regex redaction is not anonymization. Missing profile URLs are flagged even when a vendor ID is available; name/headline matching can merge or split identities incorrectly. The scores are outreach relevance estimates, not verified roles or relationships. Vendor API and model tests are mocked. Exports and the results UI are future work.
 
 ## 6. Local Setup
 
-From `backend/`, use Python 3.12+ in a virtual environment, then run `python -m pip install -e ".[dev]"`, `python -m alembic upgrade head`, and `python -m pytest -q`. Tests require no network or keys. To run with model endpoints, copy `.env.example` to the repository root as `.env`, configure the model and embedding settings, then call `run_stages_1_to_3`, `analyze_run`, and `rank_run` with the same session and run ID. See the [README](README.md) for provider settings.
+From `backend/`, use Python 3.12+ in a virtual environment, then run `python -m pip install -e ".[dev]"`, `python -m alembic upgrade head`, and `python -m pytest -q`. Tests require no network or keys. To run with model endpoints, copy `.env.example` to the repository root as `.env`, configure the model and embedding settings, then run `python -m cli run --phrase "K12 B2B Sales" --mode test`. See the [README](README.md) for provider settings.

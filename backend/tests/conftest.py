@@ -38,6 +38,49 @@ def migration_config() -> Config:
 
 
 @pytest.fixture
+def fake_services(db: Session, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    import httpx
+    from test_analysis import FakeModel
+
+    from app.config import PROJECT_ROOT, Settings
+    from app.db.session import get_session_factory
+    from app.llm.client import LlmClient
+    from app.pipeline import orchestrator
+
+    monkeypatch.setenv(
+        "TEST_DATASET_PATH", str(PROJECT_ROOT / "backend/data/test_dataset/dataset.json")
+    )
+    monkeypatch.setenv("DATA_PROVIDER_API_KEY", "")
+    monkeypatch.setenv("DATA_PROVIDER_BASE_URL", "")
+    get_settings.cache_clear()
+    get_session_factory.cache_clear()
+    model = FakeModel()
+    settings = Settings(
+        _env_file=None,
+        llm_base_url="https://ai.example.invalid/v1",
+        llm_api_key="fixture",
+        llm_model="fake",
+        embedding_base_url="https://ai.example.invalid/v1",
+        embedding_api_key="fixture",
+        embedding_model="fake",
+        llm_batch_size=5,
+        explain_with_llm=False,
+    )
+
+    def client(session: Session, run_id: str) -> LlmClient:
+        return LlmClient(session, run_id, settings=settings, transport=httpx.MockTransport(model))
+
+    def deny_network(*args: object, **kwargs: object) -> NoReturn:
+        raise AssertionError("Live HTTP is forbidden in interface tests")
+
+    monkeypatch.setattr(orchestrator, "model_client", client)
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", deny_network)
+    yield
+    get_session_factory().kw["bind"].dispose()
+    get_session_factory.cache_clear()
+
+
+@pytest.fixture
 def db(database_path: Path, migration_config: Config) -> Iterator[Session]:
     command.upgrade(migration_config, "head")
     engine = create_database_engine(database_path)

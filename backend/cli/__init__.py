@@ -1,38 +1,149 @@
+from enum import StrEnum
+from pathlib import Path
+from typing import Annotated
+
 import typer
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
-app = typer.Typer(help="EDXSO discovery tools", no_args_is_help=True)
+from app.audit import audit_checks
+from app.config import get_settings
+from app.db.models import Commenter, Run
+from app.db.runs import list_runs as stored_runs
+from app.db.runs import purge_runs
+from app.db.session import get_session_factory
+from app.pipeline.orchestrator import PipelineError, run_pipeline
+from app.pipeline.runner import DEFAULT_PHRASE, normalize_phrase
+from app.providers.base import ProviderDataError
+from app.providers.registry import get_provider
+from app.providers.supplied_provider import SuppliedProvider
+
+app = typer.Typer(
+    help="EDXSO discovery tools", no_args_is_help=True, pretty_exceptions_show_locals=False
+)
 
 
-def _not_implemented(command: str) -> None:
-    typer.echo(f"{command}: not implemented in the Step 0 scaffold.", err=True)
-    raise typer.Exit(code=1)
+class Mode(StrEnum):
+    TEST = "test"
+    SUPPLIED = "supplied"
+    API = "api"
+
+
+class Format(StrEnum):
+    CSV = "csv"
+    JSON = "json"
+    BOTH = "both"
+
+
+def fail(message: str) -> typer.Exit:
+    typer.echo(message, err=True)
+    return typer.Exit(code=1)
+
+
+def _export(session: Session, run_id: str, format_: Format, out: Path) -> None:
+    raise fail("Export is not implemented yet.")
 
 
 @app.command()
-def run() -> None:
-    """Run discovery and ranking (stub)."""
-    _not_implemented("run")
+def run(
+    phrase: Annotated[str, typer.Option()] = DEFAULT_PHRASE,
+    mode: Annotated[Mode, typer.Option()] = Mode.TEST,
+    posts: Annotated[int | None, typer.Option(min=1)] = None,
+    supplied_file: Annotated[Path | None, typer.Option()] = None,
+    top: Annotated[int, typer.Option(min=1)] = 25,
+    export_dir: Annotated[Path | None, typer.Option()] = None,
+) -> None:
+    """Discover, analyze, and rank commenters."""
+    try:
+        phrase = normalize_phrase(phrase)
+    except ValueError as error:
+        raise typer.BadParameter(str(error), param_hint="--phrase") from None
+    if supplied_file is not None and mode != Mode.SUPPLIED:
+        raise typer.BadParameter("Requires --mode supplied.", param_hint="--supplied-file")
+    try:
+        provider = (
+            SuppliedProvider(supplied_file) if supplied_file is not None else get_provider(mode)
+        )
+        if not provider.is_configured():
+            raise fail("Provider is not configured; check .env or provide a supplied file.")
+        with get_session_factory()() as session:
+            result = run_pipeline(session, phrase=phrase, provider=provider, posts_per_run=posts)
+            summary = result.ingestion
+            row = session.get(Run, summary.run_id)
+            typer.echo(f"DATA_SOURCE: {row.data_source}  run_id={row.id}")
+            typer.echo(
+                f"Posts: {summary.counts.posts}  Commenters: {summary.counts.commenters}  "
+                f"Links: {summary.counts.links}  Review: {result.needs_review}  "
+                f"Model calls: {result.model_calls}"
+            )
+            people = session.scalars(
+                select(Commenter)
+                .where(Commenter.run_id == row.id)
+                .order_by(Commenter.rank)
+                .limit(top)
+            )
+            for person in people:
+                typer.echo(
+                    f"{person.rank}. {person.display_name} | {person.persona_label} | "
+                    f"{person.total_score:.2f}"
+                )
+            if export_dir is not None:
+                _export(session, row.id, Format.BOTH, export_dir)
+    except PipelineError as error:
+        raise fail(str(error)) from None
+    except ProviderDataError:
+        raise fail("Invalid provider configuration.") from None
+    except SQLAlchemyError:
+        raise fail("Database unavailable; run python -m alembic upgrade head first.") from None
 
 
 @app.command()
-def export() -> None:
-    """Export results (stub)."""
-    _not_implemented("export")
+def export(
+    run_id: Annotated[str, typer.Option()],
+    format_: Annotated[Format, typer.Option("--format")] = Format.BOTH,
+    out: Annotated[Path, typer.Option()] = Path("exports"),
+) -> None:
+    """Export a ranked run."""
+    with get_session_factory()() as session:
+        _export(session, run_id, format_, out)
 
 
 @app.command("list-runs")
 def list_runs() -> None:
-    """List discovery runs (stub)."""
-    _not_implemented("list-runs")
+    """List runs, statuses, and source labels."""
+    with get_session_factory()() as session:
+        typer.echo("RUN ID | STATUS | DATA_SOURCE")
+        for row in stored_runs(session):
+            typer.echo(f"{row.id} | {row.status} | {row.data_source}")
 
 
 @app.command()
-def purge() -> None:
-    """Purge local run data (stub)."""
-    _not_implemented("purge")
+def purge(
+    run_id: Annotated[str | None, typer.Option()] = None,
+    older_than_days: Annotated[int | None, typer.Option(min=1)] = None,
+) -> None:
+    """Delete a run or apply a retention age (defaults to RETENTION_DAYS)."""
+    if run_id is not None and older_than_days is not None:
+        raise typer.BadParameter("Choose --run-id or --older-than-days, not both.")
+    with get_session_factory()() as session:
+        deleted = purge_runs(
+            session,
+            run_id=run_id,
+            older_than_days=older_than_days
+            if run_id is not None
+            else older_than_days or get_settings().retention_days,
+        )
+        typer.echo(f"Deleted runs: {deleted}")
 
 
 @app.command()
 def audit() -> None:
-    """Scan for prohibited data access (stub)."""
-    _not_implemented("audit")
+    """Check the repository and database without making network requests."""
+    with get_session_factory()() as session:
+        checks = audit_checks(session)
+    typer.echo("RESULT | CHECK")
+    for check in checks:
+        typer.echo(f"{'PASS' if check.passed else 'FAIL'} | {check.name}")
+    if not all(check.passed for check in checks):
+        raise typer.Exit(code=1)

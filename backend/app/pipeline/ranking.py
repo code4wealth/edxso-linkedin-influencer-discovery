@@ -123,6 +123,7 @@ def rank_run(
     *,
     settings: Settings | None = None,
     client: LlmClient | None = None,
+    commit: bool = True,
 ) -> list[Commenter]:
     """Rank a completed analysis in a dedicated session and persist the ranked snapshot."""
     settings = settings or (client.settings if client is not None else get_settings())
@@ -207,8 +208,12 @@ def rank_run(
         }
         run.stage = 5
         run.stage_statuses = {**run.stage_statuses, "ranking": "completed"}
-        session.commit()
+        if commit:
+            session.commit()
+        else:
+            session.flush()
         return people
     except Exception:
-        session.rollback()
+        if commit:
+            session.rollback()
         raise

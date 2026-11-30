@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -7,7 +8,12 @@ from app.config import get_settings
 from app.db.models import LABELED_TEST_DATASET, Run, new_id, utc_now
 from app.pipeline.discovery import discover_posts, persist_posts
 from app.pipeline.extraction import extract_comments
-from app.providers.base import DataProvider, ProviderDataError, ProviderNotConfigured
+from app.providers.base import (
+    DataProvider,
+    ProviderDataError,
+    ProviderNotConfigured,
+    contains_contacts,
+)
 from app.providers.registry import get_provider
 
 DEFAULT_PHRASE = "K12 B2B Sales"
@@ -38,7 +44,9 @@ def normalize_phrase(phrase: str) -> str:
     if not normalized:
         raise ValueError("Search phrase must not be empty.")
     if not 3 <= len(normalized) <= MAX_PHRASE_LENGTH:
-        raise ValueError(f"Search phrase must have 3–{MAX_PHRASE_LENGTH} characters.")
+        raise ValueError(f"Search phrase must have 3-{MAX_PHRASE_LENGTH} characters.")
+    if contains_contacts(normalized):
+        raise ValueError("Search phrase must not include contact information.")
     return normalized
 
 
@@ -63,6 +71,8 @@ def run_stages_1_to_3(
     *,
     run_id: str | None = None,
     posts_per_run: int | None = None,
+    commit: bool = True,
+    progress: Callable[[int, dict[str, str]], None] | None = None,
 ) -> RunSummary:
     """Run ingestion in one transaction; use a dedicated session without unrelated writes."""
     previous = session.get(Run, run_id) if run_id is not None else None
@@ -113,6 +123,8 @@ def run_stages_1_to_3(
         statuses[STAGES[stage - 1]] = status
         run.stage = stage
         run.stage_statuses = statuses.copy()
+        if progress is not None:
+            progress(stage, statuses.copy())
 
     try:
         run.status = "running"
@@ -157,8 +169,13 @@ def run_stages_1_to_3(
             ),
             warnings,
         )
-        session.commit()
+        if commit:
+            session.commit()
+        else:
+            session.flush()
     except Exception as error:
+        if not commit:
+            raise
         session.rollback()
         run = session.get(Run, current_id) or Run(
             id=current_id,

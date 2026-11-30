@@ -1,6 +1,6 @@
 # EDXSO LinkedIn School Influencer Discovery Tool
 
-**Status: Step 5 – lawful data adapters, structured AI analysis, and ranking via Python.** The offline fixture is always labeled `LABELED_TEST_DATASET`. The other adapters require lawfully obtained files (`SUPPLIED`) or licensed vendor access (`API`); the tool never connects to LinkedIn directly. Run endpoints, CLI commands, exports, retention enforcement, and UI are not implemented yet.
+**Status: Step 6 - local API and CLI through ranking.** The offline fixture is always labeled `LABELED_TEST_DATASET`. The other adapters require lawfully obtained files (`SUPPLIED`) or licensed vendor access (`API`); the tool never connects to LinkedIn directly. Exports and the results UI are not implemented yet.
 
 ## Run locally
 
@@ -9,7 +9,7 @@ With Python 3.12 or newer, copy `.env.example` to `.env` at the repo root if you
 ```sh
 python -m pip install -e ".[dev]"
 python -m alembic upgrade head
-python -m uvicorn app.main:app --port 8000
+python -m uvicorn app.main:app --port 8000 --no-access-log
 ```
 
 `GET http://localhost:8000/health` returns `{"status":"ok"}`. This is a liveness check, not a database readiness check. Alembic creates the SQLite database locally; relative `SQLITE_DB_PATH` values are resolved from the repo root.
@@ -21,7 +21,9 @@ ruff check .
 ruff format --check .
 ```
 
-The `run`, `export`, `list-runs`, `purge`, and `audit` commands are stubs. In particular, the `audit` stub exits nonzero; it does not certify compliance.
+With compatible chat and embedding settings in the repository-root `.env`, run `python -m cli run --phrase "K12 B2B Sales" --mode test`. Use `list-runs` to see saved runs, `purge --run-id ID` to remove one, or `purge` to apply `RETENTION_DAYS`. `python -m cli audit` checks the source, dataset, and database and exits nonzero on failure. Export commands and routes are reserved for Step 7.
+
+Run endpoints are documented at `/docs`. For supplied mode, send `supplied_data` inline or post the JSON payload to `/api/runs/{id}/supplied` once the run is `awaiting_data`. Keep the unauthenticated API bound to localhost; it is not intended for public deployment.
 
 The Python registry (`app.providers.registry.get_provider`) uses `DATA_MODE` unless a mode is passed explicitly. The `test` mode reads the local [synthetic fixture](backend/data/test_dataset/README.md), configurable with `TEST_DATASET_PATH` relative to the repo root.
 
