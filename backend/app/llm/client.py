@@ -1,6 +1,11 @@
 import json
+import re
 from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from hashlib import sha256
+from itertools import batched
+from threading import Lock
 from time import monotonic, sleep
 from typing import Literal
 
@@ -33,6 +38,12 @@ class InvalidModelOutput(LlmClientError):
     pass
 
 
+class ModelHTTPError(LlmClientError):
+    def __init__(self, service: Service, status: int) -> None:
+        self.status = status
+        super().__init__(f"{service} request failed (HTTP {status}).")
+
+
 class _Message(BaseModel):
     content: str
 
@@ -46,7 +57,7 @@ class _Chat(BaseModel):
 
 
 class _Vector(BaseModel):
-    index: int
+    index: int | None = None
     embedding: list[FiniteFloat] = Field(min_length=1)
 
 
@@ -57,6 +68,23 @@ class _Embeddings(BaseModel):
 _BATCH = TypeAdapter(list[BatchClassification])
 _VECTOR = TypeAdapter(list[FiniteFloat])
 _NEEDS_REVIEW = "needs_review"
+_RETRYABLE = {429, 500, 502, 503, 504}
+_FENCE = re.compile(r"\A```(?:json)?\s*(.*?)\s*```\Z", re.IGNORECASE | re.DOTALL)
+_REQUEST_LOCK = Lock()
+EMBEDDING_BATCH_LIMIT = 50
+
+
+def _retry_delay(attempt: int, header: str | None) -> float:
+    delay = float(2 ** (attempt + 1))
+    if not header:
+        return delay
+    try:
+        if header.isascii() and header.isdigit():
+            return max(delay, float(int(header)))
+        date = parsedate_to_datetime(header).astimezone(UTC)
+        return max(delay, (date - datetime.now(UTC)).total_seconds())
+    except (ValueError, TypeError, OverflowError):
+        return delay
 
 
 def content_hash(*values: object) -> str:
@@ -114,9 +142,10 @@ class LlmClient:
         self.settings = settings or get_settings()
         self.transport = transport
         self.wait = wait
-        self.max_calls = max_calls
+        self.max_calls = max_calls if max_calls is not None else self.settings.llm_max_calls
         self.call_count = 0
         self.deadline: float | None = None
+        self.use_response_format = self.settings.llm_use_response_format
 
     def _service(self, kind: Service) -> tuple[httpx.URL, str, str]:
         settings = self.settings
@@ -153,33 +182,46 @@ class LlmClient:
     def _store(self, key: str, payload: CacheValue) -> None:
         self.session.add(LlmCacheEntry(run_id=self.run_id, key=key, payload=payload))
 
-    def _post(self, service: Service, data: dict[str, object]) -> httpx.Response:
-        endpoint, key, model = self._service(service)
-        headers = {"Authorization": f"Bearer {key}"}
-        for attempt in range(3):
-            remaining = self.deadline - monotonic() if self.deadline is not None else 15.0
+    def _send(self, service: Service, data: dict[str, object]) -> httpx.Response:
+        with _REQUEST_LOCK:
+            remaining = self.deadline - monotonic() if self.deadline is not None else 60.0
             if remaining <= 0:
                 raise LlmClientError("Model deadline exceeded.")
             if self.max_calls is not None and self.call_count >= self.max_calls:
                 raise LlmClientError("Model request budget exhausted.")
+            endpoint, key, model = self._service(service)
             self.call_count += 1
+            with httpx.Client(
+                transport=self.transport,
+                timeout=min(60, remaining),
+                trust_env=False,
+                follow_redirects=False,
+            ) as client:
+                return client.post(
+                    endpoint,
+                    headers={"Authorization": f"Bearer {key}"},
+                    json={"model": model, **data},
+                )
+
+    def _post(self, service: Service, data: dict[str, object]) -> httpx.Response:
+        for attempt in range(6):
             try:
-                with httpx.Client(
-                    transport=self.transport,
-                    timeout=min(15, remaining),
-                    trust_env=False,
-                    follow_redirects=False,
-                ) as client:
-                    response = client.post(endpoint, headers=headers, json={"model": model, **data})
+                response = self._send(service, data)
             except httpx.RequestError:
-                if attempt == 2:
-                    raise LlmClientError("Model connection failed after retries.") from None
+                error = LlmClientError(f"{service} connection failed.")
+                delay = _retry_delay(attempt, None)
             else:
                 if response.is_success:
                     return response
-                if response.status_code < 500 or attempt == 2:
-                    raise LlmClientError(f"Model request failed (HTTP {response.status_code}).")
-            self.wait(0.25 * 2**attempt)
+                error = ModelHTTPError(service, response.status_code)
+                if response.status_code not in _RETRYABLE:
+                    raise error
+                delay = _retry_delay(attempt, response.headers.get("Retry-After"))
+            if attempt == 5 or (self.deadline is not None and monotonic() + delay >= self.deadline):
+                raise error from None
+            if self.max_calls is not None and self.call_count >= self.max_calls:
+                raise LlmClientError("Model request budget exhausted.") from None
+            self.wait(delay)
         raise AssertionError("Unreachable retry state")
 
     def _validated[T](
@@ -202,18 +244,39 @@ class LlmClient:
         prompt: str,
         parse: Callable[[str], T],
     ) -> T:
-        return self._validated(
-            "llm",
-            {
+        for repair in (False, True):
+            instruction = system
+            if repair:
+                instruction += (
+                    "\nRepair: produce valid JSON only, with every required field and ID."
+                )
+            data = {
                 "messages": [
-                    {"role": "system", "content": system},
+                    {"role": "system", "content": instruction},
                     {"role": "user", "content": prompt},
                 ]
-            },
-            lambda response: parse(
-                _Chat.model_validate_json(response.content).choices[0].message.content
-            ),
-        )
+            }
+            if self.use_response_format:
+                try:
+                    response = self._post(
+                        "llm", {**data, "response_format": {"type": "json_object"}}
+                    )
+                except ModelHTTPError as error:
+                    if error.status not in {400, 415, 422}:
+                        raise
+                    self.use_response_format = False
+                    response = self._post("llm", data)
+            else:
+                response = self._post("llm", data)
+            try:
+                content = (
+                    _Chat.model_validate_json(response.content).choices[0].message.content.strip()
+                )
+                fenced = _FENCE.fullmatch(content)
+                return parse(fenced[1] if fenced else content)
+            except (ValidationError, InvalidModelOutput, json.JSONDecodeError):
+                continue
+        raise InvalidModelOutput("Chat response failed structured validation twice.")
 
     def classify(self, items: dict[str, AnalysisInput]) -> dict[str, CommenterAnalysis | None]:
         keys = {
@@ -237,18 +300,22 @@ class LlmClient:
             batch = {identifier: items[identifier] for identifier in missing.values()}
 
             def parse(text: str) -> list[BatchClassification]:
-                rows = _BATCH.validate_json(text)
+                payload = json.loads(text)
+                rows = _BATCH.validate_python(
+                    payload.get("classifications") if isinstance(payload, dict) else payload
+                )
                 if len(rows) != len(batch) or {row.commenter_id for row in rows} != batch.keys():
                     raise InvalidModelOutput("Mismatched classification IDs.")
                 return rows
 
             try:
                 rows = self.structured_chat(SYSTEM_PROMPT, classification_prompt(batch), parse)
-            except InvalidModelOutput:
-                # Cache the review outcome, not the rejected response. Existing hits remain valid.
+            except LlmClientError as error:
                 rows = []
                 for key in missing:
-                    self._store(key, _NEEDS_REVIEW)
+                    # A malformed answer is cacheable; an outage or budget limit is not.
+                    if isinstance(error, InvalidModelOutput):
+                        self._store(key, _NEEDS_REVIEW)
                     parsed[key] = None
 
             for row in rows:
@@ -306,21 +373,31 @@ class LlmClient:
                 missing[key] = text
             else:
                 vectors[key] = _VECTOR.validate_python(cached)
-        if missing:
+        for chunk in batched(missing, EMBEDDING_BATCH_LIMIT):
 
-            def parse(response: httpx.Response) -> list[_Vector]:
-                rows = sorted(
-                    _Embeddings.model_validate_json(response.content).data,
-                    key=lambda row: row.index,
+            def parse(response: httpx.Response, count: int = len(chunk)) -> list[_Vector]:
+                data = _Embeddings.model_validate_json(response.content).data
+                # Gemini omits its zero-valued index. All other indices remain explicit.
+                allow_omitted_zero = (
+                    response.request.url.host == "generativelanguage.googleapis.com"
                 )
-                if [row.index for row in rows] != list(range(len(missing))) or len(
-                    {len(row.embedding) for row in rows}
-                ) != 1:
+                indices = [
+                    0 if row.index is None and allow_omitted_zero else row.index for row in data
+                ]
+                if None in indices:
+                    raise InvalidModelOutput("Embedding index is missing.")
+                rows = [
+                    row for _, row in sorted(zip(indices, data, strict=True), key=lambda p: p[0])
+                ]
+                if (
+                    sorted(indices) != list(range(count))
+                    or len({len(row.embedding) for row in rows}) != 1
+                ):
                     raise InvalidModelOutput("Mismatched embedding vectors.")
                 return rows
 
-            rows = self._validated("embedding", {"input": list(missing.values())}, parse)
-            for key, row in zip(missing, rows, strict=True):
+            rows = self._validated("embedding", {"input": [missing[key] for key in chunk]}, parse)
+            for key, row in zip(chunk, rows, strict=True):
                 self._store(key, row.embedding)
                 vectors[key] = row.embedding
         return [vectors[key] for key in keys]

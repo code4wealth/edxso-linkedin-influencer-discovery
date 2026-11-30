@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.audit import database_has_contacts
 from app.config import get_settings
 from app.db.models import Run, utc_now
-from app.llm.client import LlmClient, LlmClientError
+from app.llm.client import LlmClient, LlmClientError, ModelHTTPError
 from app.pipeline.analysis import analyze_run
 from app.pipeline.ranking import rank_run
 from app.pipeline.runner import (
@@ -157,9 +157,9 @@ def run_pipeline(
         if isinstance(error, PipelineError):
             message = str(error)
         elif isinstance(error, LlmClientError):
-            message = (
-                "Model request failed; check LLM and EMBEDDING URLs, keys, and models in .env."
-            )
+            message = str(error)
+            if isinstance(error, ModelHTTPError):
+                _log.warning("run_id=%s http_status=%d", run_id, error.status)
         elif isinstance(error, (ProviderNotConfigured, ProviderDataError)):
             message = "Provider input is invalid or the provider is not configured."
         else:

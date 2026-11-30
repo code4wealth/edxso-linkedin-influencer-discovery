@@ -1,4 +1,3 @@
-from itertools import batched
 from math import fsum, hypot
 
 from app.llm.client import InvalidModelOutput, LlmClient
@@ -19,15 +18,14 @@ def match_anchors(client: LlmClient, texts: dict[str, str]) -> dict[str, tuple[s
         return {}
     anchors = [_unit(vector) for vector in client.embed(list(ANCHORS.values()))]
     matches = {}
-    for chunk in batched(texts, 32):
-        vectors = client.embed([texts[identifier] for identifier in chunk])
-        for identifier, vector in zip(chunk, vectors, strict=True):
-            normalized = _unit(vector)
-            if any(len(anchor) != len(normalized) for anchor in anchors):
-                raise InvalidModelOutput("Anchor and profile embedding dimensions differ.")
-            scores = (
-                fsum(x * y for x, y in zip(anchor, normalized, strict=True)) for anchor in anchors
-            )
-            label, score = max(zip(ANCHORS, scores, strict=True), key=lambda pair: pair[1])
-            matches[identifier] = (label, max(-1.0, min(1.0, score)))
+    vectors = client.embed(list(texts.values()))
+    for identifier, vector in zip(texts, vectors, strict=True):
+        normalized = _unit(vector)
+        if any(len(anchor) != len(normalized) for anchor in anchors):
+            raise InvalidModelOutput("Anchor and profile embedding dimensions differ.")
+        scores = (
+            fsum(x * y for x, y in zip(anchor, normalized, strict=True)) for anchor in anchors
+        )
+        label, score = max(zip(ANCHORS, scores, strict=True), key=lambda pair: pair[1])
+        matches[identifier] = (label, max(-1.0, min(1.0, score)))
     return matches

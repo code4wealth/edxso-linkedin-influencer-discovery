@@ -11,6 +11,8 @@ from app.llm.prompts import AnalysisInput
 from app.providers.base import sanitize_comment_fields
 from app.schemas.analysis import CommenterAnalysis
 
+REVIEW_WARNING_PREFIX = "Classification needs review: "
+
 
 def run_commenters(session: Session, run_id: str) -> tuple[Run, list[Commenter]]:
     run = session.get(Run, run_id)
@@ -103,6 +105,13 @@ def analyze_run(
         statuses.pop("ranking", None)
         run.stage = 4
         run.stage_statuses = statuses
+        warnings = [w for w in run.warnings_json if not w.startswith(REVIEW_WARNING_PREFIX)]
+        if review_count:
+            warnings.append(
+                f"{REVIEW_WARNING_PREFIX}{review_count} commenter(s); "
+                "chat did not return a usable classification. Used embeddings for persona fit."
+            )
+        run.warnings_json = warnings
         if commit:
             session.commit()
         else:

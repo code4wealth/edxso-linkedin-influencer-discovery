@@ -101,7 +101,7 @@ def test_analysis_batched_grounded_and_cached(
     run_id, client, fake = model_run
     assert analyze_run(db, run_id, client) == 0
     assert fake.batch_sizes == [5] * 10
-    assert fake.embedding_batches == 3 and client.call_count == 13
+    assert fake.embedding_batches == 2 and client.call_count == 12
     assert fake.saw_injection
     people = {
         row.display_name: row
@@ -162,7 +162,115 @@ def test_network_retry_backoff_and_call_cap(
     client.max_calls = 2
     with pytest.raises(LlmClientError, match="budget exhausted"):
         analyze_run(db, run_id, client)
-    assert waits == [0.25, 0.5] and client.call_count == 2
+    assert waits == [2.0] and client.call_count == 2
+
+
+@pytest.mark.parametrize("language", ["", "json"])
+def test_fenced_chat_json(model_run: tuple[str, LlmClient, FakeModel], language: str) -> None:
+    _, client, fake = model_run
+
+    def fenced(request: httpx.Request) -> httpx.Response:
+        content = fake(request).json()["choices"][0]["message"]["content"]
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": f"```{language}\n{content}\n```",
+                        }
+                    }
+                ]
+            },
+        )
+
+    client.transport = httpx.MockTransport(fenced)
+    assert client.classify({"id": AnalysisInput("Advisor", (), ())})["id"] is not None
+    assert client.call_count == 1
+
+
+def test_response_format_rejection_remembers_fallback(
+    model_run: tuple[str, LlmClient, FakeModel],
+) -> None:
+    _, client, fake = model_run
+    formats = []
+
+    def reject(request: httpx.Request) -> httpx.Response:
+        formats.append("response_format" in json.loads(request.content))
+        return httpx.Response(400) if formats[-1] else fake(request)
+
+    client.transport = httpx.MockTransport(reject)
+    for text in ("Advisor", "Director"):
+        assert client.classify({"id": AnalysisInput(text, (), ())})["id"] is not None
+    assert formats == [True, False, False]
+
+
+@pytest.mark.parametrize("status", [429, 500, 502, 503, 504])
+def test_transient_status_then_200(
+    model_run: tuple[str, LlmClient, FakeModel], status: int
+) -> None:
+    _, client, fake = model_run
+    waits: list[float] = []
+    client.wait = waits.append
+    client.transport = httpx.MockTransport(
+        lambda request: (
+            fake(request) if waits else httpx.Response(status, headers={"Retry-After": "7"})
+        )
+    )
+    assert client.classify({"id": AnalysisInput("Advisor", (), ())})["id"] is not None
+    assert client.call_count == 2 and waits == [7]
+
+
+@pytest.mark.parametrize("suffix", ["", "/"])
+def test_gemini_omitted_zero_index_batch_cap_and_base_url(
+    model_run: tuple[str, LlmClient, FakeModel],
+    suffix: str,
+) -> None:
+    _, client, _ = model_run
+    client.settings = client.settings.model_copy(
+        update={
+            "embedding_base_url": f"https://generativelanguage.googleapis.com/v1beta/openai{suffix}",
+        }
+    )
+    batches = []
+
+    def gemini(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1beta/openai/embeddings"
+        assert request.extensions["timeout"]["read"] == 60
+        batch = json.loads(request.content)["input"]
+        batches.append(len(batch))
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {**({"index": i} if i else {}), "embedding": [float(s)]}
+                    for i, s in reversed(list(enumerate(batch)))
+                ]
+            },
+        )
+
+    client.transport = httpx.MockTransport(gemini)
+    assert client.embed([str(i) for i in range(101)]) == [[float(i)] for i in range(101)]
+    assert batches == [50, 50, 1]
+
+
+def test_exhausted_chat_retries_still_rank_and_warn(
+    db: Session, model_run: tuple[str, LlmClient, FakeModel]
+) -> None:
+    run_id, client, fake = model_run
+    client.settings = client.settings.model_copy(update={"llm_batch_size": 50})
+    waits: list[float] = []
+    client.wait = waits.append
+    client.transport = httpx.MockTransport(
+        lambda request: (
+            fake(request) if request.url.path.endswith("/embeddings") else httpx.Response(503)
+        )
+    )
+    assert analyze_run(db, run_id, client) == 50
+    assert waits == [2, 4, 8, 16, 32] and client.call_count == 8
+    people = rank_run(db, run_id, client=client)
+    assert len(people) == 50 and all(p.needs_review for p in people)
+    assert any("50 commenter(s)" in warning for warning in db.get(Run, run_id).warnings_json)
 
 
 def test_semantic_only_advisor_outranks_keyword_stuffing(
@@ -179,7 +287,7 @@ def test_semantic_only_advisor_outranks_keyword_stuffing(
     assert advisor.multi_school_reach == vendor.multi_school_reach == 0
     assert advisor.total_score > vendor.total_score and advisor.rank < vendor.rank
     assert advisor.best_anchor == "consultant_advisor"
-    assert client.call_count == 13
+    assert client.call_count == 12
 
-    assert analyze_run(db, run_id, client) == 0 and client.call_count == 13
+    assert analyze_run(db, run_id, client) == 0 and client.call_count == 12
     assert db.get(Run, run_id).stage == 4 and advisor.rank is None

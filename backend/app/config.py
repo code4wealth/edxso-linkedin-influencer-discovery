@@ -39,6 +39,8 @@ class Settings(BaseSettings):
     embedding_api_key: SecretStr = SecretStr("")
     embedding_model: str = ""
     llm_batch_size: PositiveInt = 5
+    llm_use_response_format: bool = True
+    llm_max_calls: PositiveInt | None = None
     ranking_sim_low: float = Field(default=DEFAULT_RANKING_SIM_LOW, ge=-1, le=1)
     ranking_sim_high: float = Field(default=DEFAULT_RANKING_SIM_HIGH, ge=-1, le=1)
     explain_with_llm: bool = False

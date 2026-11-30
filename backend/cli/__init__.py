@@ -101,6 +101,10 @@ def run(
             result = run_pipeline(session, phrase=phrase, provider=provider, posts_per_run=posts)
             summary = result.ingestion
             row = session.get(Run, summary.run_id)
+            if result.needs_review:
+                typer.echo(
+                    f"Warning: {result.needs_review} classification(s) need review.", err=True
+                )
             typer.echo(f"DATA_SOURCE: {row.data_source}  run_id={row.id}")
             typer.echo(
                 f"Posts: {summary.counts.posts}  Commenters: {summary.counts.commenters}  "
