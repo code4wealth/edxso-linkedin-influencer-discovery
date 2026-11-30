@@ -8,7 +8,8 @@ from sqlalchemy.orm import Session
 from app.config import Settings
 from app.db.models import Commenter, Run
 from app.llm.client import LlmClient
-from app.pipeline.ranking import calculate_scores, normalize_similarity, rank_run
+from app.llm.embeddings import CONTRASTIVE_OFFSET, CONTRASTIVE_SPAN, normalize_margin
+from app.pipeline.ranking import calculate_scores, rank_run
 from app.pipeline.runner import run_stages_1_to_3
 from app.providers.supplied_provider import SuppliedProvider
 
@@ -22,31 +23,24 @@ SAMPLE_EXCERPT = "I lead the enrollment team"
 
 def test_formula_and_calibration() -> None:
     score = calculate_scores(
-        embedding_similarity=0.4,
+        embedding_similarity=0.5,
         llm_persona_score=0.8,
         role_confidence=0.75,
         multi_school_level=2,
         distinct_posts=3,
         post_count=5,
         comment_substance=0.25,
-        low=0.15,
-        high=0.65,
     )
     assert (score.persona_fit, score.multi_school_reach, score.engagement_depth) == pytest.approx(
         (25.5, 22.5, 8.0)
     )
     assert score.total == 56.0
     assert score.strongest() == ("persona fit", pytest.approx(25.5))
-    assert [
-        normalize_similarity(value, 0.15, 0.65) for value in (-1, 0.15, 0.4, 0.65, 1)
-    ] == pytest.approx([0, 0, 0.5, 1, 1])
-    with pytest.raises(ValueError, match="RANKING_SIM_LOW"):
-        normalize_similarity(0.5, 0.6, 0.2)
 
 
 def test_review_ignores_classification_and_single_post_has_no_repeat_bonus() -> None:
     score = calculate_scores(
-        embedding_similarity=0.4,
+        embedding_similarity=0.5,
         llm_persona_score=1.0,
         role_confidence=0.0,
         multi_school_level=3,
@@ -54,24 +48,22 @@ def test_review_ignores_classification_and_single_post_has_no_repeat_bonus() -> 
         post_count=1,
         comment_substance=0.25,
         needs_review=True,
-        low=0.15,
-        high=0.65,
     )
     assert score.persona_fit == 10 and score.multi_school_reach == 0
-    assert score.engagement_depth == 2 and score.total == 12
+    assert score.engagement_depth == 0 and score.total == 10
 
 
-def test_measured_fixture_cosine_ranges() -> None:
-    irrelevant = (0.66156, 0.56535, 0.60455, 0.61006, 0.70669)
-    strong = (0.73306, 0.76538, 0.74751, 0.75517, 0.79349, 0.74364, 0.79879, 0.82201, 0.78365)
-    assert all(0 <= normalize_similarity(value) <= 0.3 for value in irrelevant)
-    assert all(0.8 <= normalize_similarity(value) <= 1 for value in strong)
+def test_contrastive_margin_uses_a_wide_bounded_mapping() -> None:
+    assert CONTRASTIVE_SPAN >= 0.5
+    assert [normalize_margin(x) for x in (-2, CONTRASTIVE_OFFSET, 0.30, 2)] == pytest.approx(
+        [0, 0, 0.5, 1]
+    )
 
 
 @pytest.mark.parametrize(("level", "points"), [(0, 0), (1, 12), (2, 22.5), (3, 30)])
 def test_reach_weights_and_only_the_total_is_rounded(level: int, points: float) -> None:
     score = calculate_scores(
-        embedding_similarity=0.15,
+        embedding_similarity=0,
         llm_persona_score=0.123456,
         role_confidence=1.0,
         multi_school_level=level,
@@ -179,7 +171,7 @@ def test_explanations_filter_unsupported_evidence_and_facts(
     }
     beta.organization = "Invented Network"
     beta.needs_review = True
-    beta.embedding_similarity = 1.0
+    beta.signals_json = {"contrastive_similarity": 1.0}
     rank_run(db, run_id, settings=Settings(_env_file=None, explain_with_llm=False))
     assert f"comment evidence: “{SAMPLE_EXCERPT}”" in alpha.explanation
     assert f"headline evidence: “{SAMPLE_HEADLINE}”" not in alpha.explanation

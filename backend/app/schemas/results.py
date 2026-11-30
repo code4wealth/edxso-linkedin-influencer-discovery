@@ -17,6 +17,7 @@ def run_view(run: Run) -> dict[str, object]:
         "data_source": run.data_source,
         "mode": run.mode,
         "status": run.status,
+        "analysis_quality": run.config_json.get("analysis_quality", "unknown"),
         "stage": stage,
         "stage_statuses": statuses,
         "warnings": run.warnings_json,
@@ -49,9 +50,16 @@ def commenter_view(person: Commenter) -> dict[str, object]:
         "role": person.role,
         "organization": person.organization,
         "location": person.location,
-        "persona_label": person.persona_label,
+        "persona_label": "unclassified" if person.needs_review else person.persona_label,
         "weak_identity": person.weak_identity,
         "needs_review": person.needs_review,
+        "analysis_status": (
+            "unclassified"
+            if person.needs_review
+            else "classified"
+            if person.persona_label
+            else "pending"
+        ),
         "is_test_record": person.is_test_record,
         "rank": person.rank,
         "persona_fit": person.persona_fit,

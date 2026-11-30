@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from hashlib import sha256
 from itertools import batched
+from random import uniform
 from threading import Lock
 from time import monotonic, sleep
 from typing import Literal
@@ -27,7 +28,8 @@ from app.llm.prompts import (
 from app.providers.base import sanitize_comment_fields
 from app.schemas.analysis import BatchClassification, CommenterAnalysis, Evidence
 
-type Service = Literal["llm", "embedding"]
+type ChatService = Literal["llm", "llm_fallback"]
+type Service = Literal["llm", "llm_fallback", "embedding"]
 type CacheValue = str | list[float] | dict[str, object]
 
 
@@ -142,6 +144,7 @@ class LlmClient:
         settings: Settings | None = None,
         transport: httpx.BaseTransport | None = None,
         wait: Callable[[float], None] = sleep,
+        jitter: Callable[[float, float], float] = uniform,
         max_calls: int | None = None,
     ) -> None:
         self.session = session
@@ -149,12 +152,28 @@ class LlmClient:
         self.settings = settings or get_settings()
         self.transport = transport
         self.wait = wait
+        self.jitter = jitter
         self.max_calls = max_calls if max_calls is not None else self.settings.llm_max_calls
         self.call_count = 0
         self.token_usage = dict.fromkeys(("prompt_tokens", "completion_tokens", "total_tokens"), 0)
         self.deadline: float | None = None
         self.use_response_format = self.settings.llm_use_response_format
-        self.chat_unavailable = False
+        self._plain_chat: set[ChatService] = set()
+        self._open_circuits: set[ChatService] = set()
+        self._failures: dict[ChatService, int] = {}
+
+    def _chat_services(self) -> tuple[ChatService, ...]:
+        settings = self.settings
+        fallback = (
+            settings.llm_fallback_base_url,
+            settings.llm_fallback_api_key.get_secret_value(),
+            settings.llm_fallback_model,
+        )
+        return ("llm", "llm_fallback") if any(v.strip() for v in fallback) else ("llm",)
+
+    @property
+    def chat_unavailable(self) -> bool:
+        return all(service in self._open_circuits for service in self._chat_services())
 
     def _service(self, kind: Service) -> tuple[httpx.URL, str, str]:
         settings = self.settings
@@ -162,6 +181,11 @@ class LlmClient:
             base = settings.llm_base_url
             key = settings.llm_api_key.get_secret_value()
             model = settings.llm_model
+            path = "chat/completions"
+        elif kind == "llm_fallback":
+            base = settings.llm_fallback_base_url
+            key = settings.llm_fallback_api_key.get_secret_value()
+            model = settings.llm_fallback_model
             path = "chat/completions"
         else:
             base = settings.embedding_base_url
@@ -177,10 +201,16 @@ class LlmClient:
             raise LlmClientError(f"Invalid or prohibited {prefix}_BASE_URL.") from None
 
     def ensure_ready(self) -> None:
-        self._service("llm")
+        for service in self._chat_services():
+            self._service(service)
         self._service("embedding")
 
     def _key(self, service: Service, namespace: str, *data: object) -> str:
+        if service == "llm":
+            endpoints = [
+                (str(url), model) for url, _, model in map(self._service, self._chat_services())
+            ]
+            return content_hash(endpoints, namespace, *data)
         endpoint, _, model = self._service(service)
         return content_hash(str(endpoint), model, namespace, *data)
 
@@ -223,7 +253,7 @@ class LlmClient:
             self.call_count += 1
             with httpx.Client(
                 transport=self.transport,
-                timeout=min(60, remaining),
+                timeout=min(60 if service == "embedding" else 12, remaining),
                 trust_env=False,
                 follow_redirects=False,
             ) as client:
@@ -234,29 +264,52 @@ class LlmClient:
                 )
 
     def _post(self, service: Service, data: dict[str, object]) -> httpx.Response:
+        if service != "embedding" and service in self._open_circuits:
+            raise ModelUnavailable("Chat circuit is open for this run.")
         for attempt in range(6):
+            status = None
+            timeout = False
+            header = None
             try:
                 response = self._send(service, data)
             except httpx.RequestError as exc:
-                if service == "llm":
+                timeout = isinstance(exc, httpx.TimeoutException)
+                if service != "embedding":
                     self._chat_failure(None, exc)
                 error = ModelUnavailable(f"{service} connection failed.")
-                delay = _retry_delay(attempt, None)
             else:
+                status = response.status_code
                 if response.is_success:
                     if service == "embedding":
                         try:
                             self._count_usage(response.json())
                         except (ValueError, UnicodeError):
                             pass  # The embedding validator handles malformed responses.
+                    else:
+                        self._failures[service] = 0
                     return response
-                error = ModelHTTPError(service, response.status_code)
-                if service == "llm":
-                    self._chat_failure(response.status_code, error)
-                if response.status_code not in _RETRYABLE:
-                    raise error
-                delay = _retry_delay(attempt, response.headers.get("Retry-After"))
+                error = ModelHTTPError(service, status)
+                if service != "embedding":
+                    self._chat_failure(status, error)
+                header = response.headers.get("Retry-After")
+            if service != "embedding":
+                outage = timeout or status is None or 500 <= status < 600
+                self._failures[service] = self._failures.get(service, 0) + 1 if outage else 0
+                trip_after = 2 if service == "llm" and len(self._chat_services()) == 2 else 6
+                if self._failures[service] >= trip_after or status in {401, 403, 404}:
+                    self._open_circuits.add(service)
+                    raise error from None
+            if (
+                status is not None
+                and status not in _RETRYABLE
+                and not (service != "embedding" and 500 <= status < 600)
+            ):
+                raise error
+            base = _retry_delay(attempt, None)
+            delay = max(_retry_delay(attempt, header), base + self.jitter(0, base / 4))
             if attempt == 5 or (self.deadline is not None and monotonic() + delay >= self.deadline):
+                if service != "embedding":
+                    self._open_circuits.add(service)
                 raise error from None
             if self.max_calls is not None and self.call_count >= self.max_calls:
                 raise ModelUnavailable("Model request budget exhausted.") from None
@@ -283,6 +336,21 @@ class LlmClient:
         prompt: str,
         parse: Callable[[str], T],
     ) -> T:
+        for service in self._chat_services():
+            if service in self._open_circuits:
+                continue
+            try:
+                return self._structured_chat_on(service, system, prompt, parse)
+            except (ModelUnavailable, ModelHTTPError) as error:
+                if isinstance(error, ModelHTTPError) and service not in self._open_circuits:
+                    raise
+                if self.max_calls is not None and self.call_count >= self.max_calls:
+                    raise
+        raise ModelUnavailable("No chat provider available for this run.")
+
+    def _structured_chat_on[T](
+        self, service: ChatService, system: str, prompt: str, parse: Callable[[str], T]
+    ) -> T:
         for repair in (False, True):
             instruction = system
             if repair:
@@ -295,18 +363,18 @@ class LlmClient:
                     {"role": "user", "content": prompt},
                 ]
             }
-            if self.use_response_format:
+            if self.use_response_format and service not in self._plain_chat:
                 try:
                     response = self._post(
-                        "llm", {**data, "response_format": {"type": "json_object"}}
+                        service, {**data, "response_format": {"type": "json_object"}}
                     )
                 except ModelHTTPError as error:
                     if error.status not in {400, 415, 422}:
                         raise
-                    self.use_response_format = False
-                    response = self._post("llm", data)
+                    self._plain_chat.add(service)
+                    response = self._post(service, data)
             else:
-                response = self._post("llm", data)
+                response = self._post(service, data)
             finish, length = None, 0
             try:
                 payload = response.json()
@@ -369,11 +437,6 @@ class LlmClient:
                     raise ModelUnavailable("Chat unavailable for this run.")
                 rows = self.structured_chat(SYSTEM_PROMPT, classification_prompt(batch), parse)
             except LlmClientError as error:
-                if isinstance(error, ModelUnavailable) or (
-                    isinstance(error, ModelHTTPError)
-                    and error.status in _RETRYABLE | {401, 403, 404}
-                ):
-                    self.chat_unavailable = True
                 rows = []
                 for key in missing:
                     # A malformed answer is cacheable; an outage or budget limit is not.
@@ -446,23 +509,26 @@ class LlmClient:
                 allow_omitted_zero = (
                     response.request.url.host == "generativelanguage.googleapis.com"
                 )
-                indices = [
-                    0 if row.index is None and allow_omitted_zero else row.index for row in data
-                ]
-                if None in indices:
-                    raise InvalidModelOutput("Embedding index is missing.")
-                rows = [
-                    row for _, row in sorted(zip(indices, data, strict=True), key=lambda p: p[0])
-                ]
-                if (
-                    sorted(indices) != list(range(count))
-                    or len({len(row.embedding) for row in rows}) != 1
-                ):
+                indices = [row.index for row in data]
+                if len(data) != count or len({len(row.embedding) for row in data}) != 1:
                     raise InvalidModelOutput("Mismatched embedding vectors.")
-                return rows
+                if all(index is None for index in indices):
+                    return data
+                if allow_omitted_zero and indices.count(None) == 1 and 0 not in indices:
+                    indices = [0 if index is None else index for index in indices]
+                if any(index is None for index in indices):
+                    if all(index is None or index == i for i, index in enumerate(indices)):
+                        return data
+                    raise InvalidModelOutput("Ambiguous embedding order.")
+                if sorted(indices) != list(range(count)):
+                    raise InvalidModelOutput("Mismatched embedding indices.")
+                return [row for _, row in sorted(zip(indices, data, strict=True))]
 
             rows = self._validated("embedding", {"input": [missing[key] for key in chunk]}, parse)
             for key, row in zip(chunk, rows, strict=True):
                 self._store(key, row.embedding)
                 vectors[key] = row.embedding
-        return [vectors[key] for key in keys]
+        output = [vectors[key] for key in keys]
+        if len({len(vector) for vector in output}) > 1:
+            raise InvalidModelOutput("Embedding dimensions differ across requests.")
+        return output

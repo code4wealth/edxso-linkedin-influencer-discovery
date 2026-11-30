@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from typer.testing import CliRunner
 
-from app.audit import audit_checks, source_is_compliant
+from app.audit import audit_checks, source_findings, source_is_compliant
 from app.db.models import Commenter, LlmCacheEntry, Post, PostCommentLink, Run, utc_now
 from app.main import app
 from app.pipeline import orchestrator
@@ -120,6 +120,12 @@ def test_audit_and_age_purge(db: Session, tmp_path: Path) -> None:
     assert not source_is_compliant(tmp_path)
     code.write_text('from httpx import get\nget("https://www.linkedin.com/feed")', encoding="utf-8")
     assert not source_is_compliant(tmp_path)
+    code.write_text('import logging\nlogging.info(f"{response.text}")', encoding="utf-8")
+    findings = source_findings(tmp_path)
+    assert any(
+        not f.passed and f.location == "backend/app/sample.py:2" and "logging" in f.name
+        for f in findings
+    )
 
     run_id = create_run(db, "K12 B2B Sales", "supplied", awaiting_data=True)
     row = db.get(Run, run_id)
@@ -127,5 +133,8 @@ def test_audit_and_age_purge(db: Session, tmp_path: Path) -> None:
     db.add(Commenter(run_id=run_id, identity_key="orphan", display_name="Fixture"))
     db.commit()
     assert not next(check for check in audit_checks(db) if "orphan" in check.name).passed
+    row.created_at = utc_now() - timedelta(days=365001)
+    db.commit()
+    assert next(check for check in audit_checks(db) if "past retention" in check.name).warning
     with TestClient(app) as client:
         assert client.post("/api/purge", json={"older_than_days": 7}).json() == {"deleted": 1}

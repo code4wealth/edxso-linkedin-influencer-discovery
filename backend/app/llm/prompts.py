@@ -67,6 +67,16 @@ ANCHORS = {
     ),
 }
 
+NON_SCHOOL_ANCHORS = (
+    "An operations director manages branches, suppliers, and staff in a commercial business.",
+    "A consultant advises businesses on strategy, customer acquisition, and implementation.",
+    "A trustee oversees governance, budgets, and policy for a non-education nonprofit.",
+    "A technology vendor sells business software to commercial or industrial customers.",
+    "A community organizer builds professional networks and partnerships outside education.",
+    "An individual contributor, job seeker, or hobbyist discusses their own work or interests "
+    "without advising or managing educational institutions.",
+)
+
 
 @dataclass(frozen=True, slots=True)
 class AnalysisInput:

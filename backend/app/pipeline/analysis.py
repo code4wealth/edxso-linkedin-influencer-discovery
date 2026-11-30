@@ -62,7 +62,7 @@ def _persist(row: Commenter, result: CommenterAnalysis | None) -> None:
     row.role = result.role if result else None
     row.organization = result.organization if result else None
     row.location = result.location if result else None
-    row.persona_label = result.persona_label if result else "other"
+    row.persona_label = result.persona_label if result else "unclassified"
     row.llm_persona_score = result.llm_persona_score if result else None
     row.role_confidence = result.role_confidence if result else 0.0
     row.multi_school_level = result.multi_school_level if result else None
@@ -73,7 +73,7 @@ def _persist(row: Commenter, result: CommenterAnalysis | None) -> None:
     row.evidence_json = (
         {"evidence": [entry.model_dump() for entry in result.evidence]} if result else {}
     )
-    row.uncertainty_notes = result.uncertainty_notes if result else "Classification needs review."
+    row.uncertainty_notes = result.uncertainty_notes if result else "Classification unavailable."
 
 
 def analyze_run(
@@ -97,20 +97,40 @@ def analyze_run(
             for chunk in batched(people, min(5, client.settings.llm_batch_size)):
                 results = client.classify({row.id: inputs[row.id] for row in chunk})
                 for row in chunk:
-                    row.best_anchor, row.embedding_similarity = matches.get(row.id, (None, 0.0))
+                    match = matches.get(row.id)
+                    row.best_anchor = match.label if match else None
+                    row.embedding_similarity = match.persona_cosine if match else None
                     row.input_hash = content_hash(inputs[row.id].text())
                     _persist(row, results[row.id])
+                    if match:
+                        row.signals_json = {
+                            **row.signals_json,
+                            "non_school_cosine": match.non_school_cosine,
+                            "contrastive_margin": match.margin,
+                            "contrastive_similarity": match.similarity,
+                        }
                     review_count += row.needs_review
+                session.flush()
         statuses = {**run.stage_statuses, "analysis": "completed"}
         statuses.pop("ranking", None)
         run.stage = 4
         run.stage_statuses = statuses
+        run.config_json = {
+            **run.config_json,
+            "analysis_quality": (
+                "full"
+                if not review_count
+                else "partial"
+                if review_count < len(people)
+                else "degraded"
+            ),
+        }
         warnings = [w for w in run.warnings_json if not w.startswith(REVIEW_WARNING_PREFIX)]
         if review_count:
             warnings.append(
                 f"{REVIEW_WARNING_PREFIX}{review_count} commenter(s); "
                 "chat did not return a usable classification. "
-                "Used only the embedding share of persona fit."
+                "Affected scores are provisional: embeddings and observed engagement only."
             )
         run.warnings_json = warnings
         if commit:

@@ -1,0 +1,26 @@
+{
+  "data_source": "LABELED_TEST_DATASET",
+  "purpose": "Synthetic development calibration only; no real people or demo-fixture records.",
+  "profiles": [
+    {"id": "cal-01", "relevant": true, "text": "Independent adviser to public primary academies; helps their finance leads plan purchasing cycles."},
+    {"id": "cal-02", "relevant": true, "text": "Previously headed a secondary campus; now coaches newly appointed heads on staff retention."},
+    {"id": "cal-03", "relevant": true, "text": "Owner of a small bilingual primary academy; responsible for its budget and staffing."},
+    {"id": "cal-04", "relevant": true, "text": "Volunteer governor for two elementary campuses; serves on both finance committees."},
+    {"id": "cal-05", "relevant": true, "text": "Built a classroom accessibility product and pilots it with district special education leads."},
+    {"id": "cal-06", "relevant": true, "text": "Chief operating officer of a federation of secondary academies; sets common procurement policy."},
+    {"id": "cal-07", "relevant": true, "text": "Coordinates teacher induction for six rural elementary sites and meets their heads each month."},
+    {"id": "cal-08", "relevant": true, "text": "Convenes district superintendents and foundation partners to plan shared student transport."},
+    {"id": "cal-09", "relevant": true, "text": "Helps founding teams set timetables and organize parent orientation before their first intake."},
+    {"id": "cal-10", "relevant": true, "text": "Leads purchasing and attendance policy for a middle school."},
+    {"id": "cal-11", "relevant": false, "text": "Manages purchasing and staffing for a regional cold-storage business."},
+    {"id": "cal-12", "relevant": false, "text": "Former hotel general manager, now advising hospitality operators on staff retention."},
+    {"id": "cal-13", "relevant": false, "text": "Owns a woodworking studio and manages its budget and staffing."},
+    {"id": "cal-14", "relevant": false, "text": "Volunteer trustee for a riverside conservation charity; serves on its finance committee."},
+    {"id": "cal-15", "relevant": false, "text": "Founder of scheduling software for dental practices; classroom tools are outside our market."},
+    {"id": "cal-16", "relevant": false, "text": "Chief operating officer of a chain of bakeries; sets common purchasing standards."},
+    {"id": "cal-17", "relevant": false, "text": "Coordinates inductions for six distribution sites and visits warehouse managers monthly."},
+    {"id": "cal-18", "relevant": false, "text": "Convenes municipal utilities and contractors to plan shared waste collection."},
+    {"id": "cal-19", "relevant": false, "text": "Parent who attended one school orientation and commented to ask when the parking lot opens."},
+    {"id": "cal-20", "relevant": false, "text": "Undergraduate studying archives and looking for a first summer job."}
+  ]
+}

@@ -4,9 +4,10 @@ from pydantic import ValidationError
 from sqlalchemy import distinct, func, select
 from sqlalchemy.orm import Session
 
-from app.config import DEFAULT_RANKING_SIM_HIGH, DEFAULT_RANKING_SIM_LOW, Settings, get_settings
+from app.config import Settings, get_settings
 from app.db.models import Commenter, Post, PostCommentLink
 from app.llm.client import LlmClient, LlmClientError
+from app.llm.embeddings import CONTRASTIVE_OFFSET, CONTRASTIVE_SPAN
 from app.llm.prompts import AnalysisInput
 from app.pipeline.analysis import analysis_inputs, run_commenters
 from app.schemas.analysis import Evidence
@@ -35,14 +36,6 @@ class ScoreComponents:
         )
 
 
-def normalize_similarity(
-    cosine: float, low: float = DEFAULT_RANKING_SIM_LOW, high: float = DEFAULT_RANKING_SIM_HIGH
-) -> float:
-    if not -1 <= low < high <= 1:
-        raise ValueError("Require -1 <= RANKING_SIM_LOW < RANKING_SIM_HIGH <= 1.")
-    return max(0.0, min(1.0, (cosine - low) / (high - low)))
-
-
 def calculate_scores(
     *,
     embedding_similarity: float,
@@ -53,12 +46,11 @@ def calculate_scores(
     post_count: int,
     comment_substance: float,
     needs_review: bool = False,
-    low: float = DEFAULT_RANKING_SIM_LOW,
-    high: float = DEFAULT_RANKING_SIM_HIGH,
 ) -> ScoreComponents:
-    similarity = normalize_similarity(embedding_similarity, low, high)
+    similarity = embedding_similarity  # Stored normalized contrastive margin.
     if needs_review:
         persona_fit, reach = 50 * 0.4 * similarity, 0.0
+        comment_substance = 0.0
     else:
         persona_fit = 50 * (0.6 * llm_persona_score + 0.4 * similarity) * role_confidence
         reach = 30 * REACH_WEIGHTS[multi_school_level]
@@ -95,20 +87,24 @@ def _explanation(
     distinct_posts: int,
     post_count: int,
 ) -> str:
+    citation = (
+        f"{evidence.field} evidence: “{evidence.quote}”" if evidence else "no usable text evidence"
+    )
+    if row.needs_review:
+        return (
+            "Classification was unavailable (needs review); the provisional score uses only "
+            f"embeddings and repeat engagement ({citation}). "
+            f"They commented on {distinct_posts} of {post_count} posts."
+        )
     details = [
         f"{label}: “{value}”"
         for label, value in (("role", row.role), ("organization", row.organization))
         if value and evidence and value.casefold() in evidence.quote.casefold()
     ]
     persona = (row.persona_label or "other").replace("_", " ")
-    if row.needs_review:
-        persona += " (needs review)"
     if details:
         persona += f" ({', '.join(details)})"
     component, points = score.strongest()
-    citation = (
-        f"{evidence.field} evidence: “{evidence.quote}”" if evidence else "no usable text evidence"
-    )
     return (
         f"Persona: {persona}; top score component: {component} ({points:.2f} points); {citation}. "
         f"They commented on {distinct_posts} of {post_count} posts."
@@ -152,7 +148,7 @@ def rank_run(
             if not 1 <= engaged <= post_count:
                 raise ValueError("Ranking requires a traceable post link for each commenter.")
             score = calculate_scores(
-                embedding_similarity=row.embedding_similarity or 0.0,
+                embedding_similarity=row.signals_json.get("contrastive_similarity", 0.0),
                 llm_persona_score=row.llm_persona_score or 0.0,
                 role_confidence=row.role_confidence or 0.0,
                 multi_school_level=row.multi_school_level or 0,
@@ -160,12 +156,10 @@ def rank_run(
                 post_count=post_count,
                 comment_substance=row.comment_substance or 0.0,
                 needs_review=row.needs_review,
-                low=settings.ranking_sim_low,
-                high=settings.ranking_sim_high,
             )
             choices = _evidence_options(row, inputs[row.id])
             evidence = choices[0] if choices else None
-            if explainer and choices:
+            if explainer and choices and not row.needs_review:
                 try:
                     evidence = (
                         explainer.select_evidence(
@@ -198,8 +192,8 @@ def rank_run(
             row.rank = rank
         run.config_json = {
             **run.config_json,
-            "ranking_sim_low": settings.ranking_sim_low,
-            "ranking_sim_high": settings.ranking_sim_high,
+            "contrastive_offset": CONTRASTIVE_OFFSET,
+            "contrastive_span": CONTRASTIVE_SPAN,
             "explain_with_llm": settings.explain_with_llm,
         }
         run.stage = 5

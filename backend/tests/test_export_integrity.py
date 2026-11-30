@@ -24,7 +24,7 @@ FIELDS = set(
         "multi_school_reach engagement_depth "
         "commenter_name profile_url headline role organization location persona_label explanation "
         "post_url post_author post_date post_snippet comment_excerpt commented_at "
-        "school_ecosystem_signals all_post_urls"
+        "school_ecosystem_signals all_post_urls analysis_quality analysis_status"
     ).split()
 )
 TEXT_FIELDS = (
@@ -54,6 +54,10 @@ def _verify(session: Session, run_id: str, folder: Path, *, bom: bool = False) -
     posts = list(session.scalars(select(Post).where(Post.run_id == run_id)))
     links = list(session.scalars(select(PostCommentLink).where(PostCommentLink.run_id == run_id)))
     exported = payload["commenters"]
+    reviews = sum(person.needs_review for person in people)
+    expected_quality = "full" if not reviews else "partial" if reviews < len(people) else "degraded"
+    assert payload["run"]["analysis_quality"] == expected_quality
+    assert {r["analysis_quality"] for r in rows} == {expected_quality}
     assert len(people) == len(exported) == len({r["commenter_id"] for r in rows}) == 50
     assert (
         {p.id for p in people} == {p["id"] for p in exported} == {r["commenter_id"] for r in rows}
@@ -86,8 +90,13 @@ def _verify(session: Session, run_id: str, folder: Path, *, bom: bool = False) -
     for p in exported:
         assert abs(sum(p["score_breakdown"][key] for key in POINTS) - p["total_score"]) <= 0.01
         assert p["profile_url"] and p["location"] and p["explanation"]
+        assert p["analysis_status"] == ("unclassified" if p["needs_review"] else "classified")
+        if p["needs_review"]:
+            assert p["persona_label"] == "unclassified"
+            assert "Classification was unavailable" in p["explanation"]
     for row in rows:
         person = by_person[row["commenter_id"]]
+        assert row["analysis_status"] == person["analysis_status"]
         assert set(json.loads(row["all_post_urls"])) == {p["url"] for p in person["posts"]}
         assert not any(contains_contacts(row[key]) for key in TEXT_FIELDS)
         assert not any(

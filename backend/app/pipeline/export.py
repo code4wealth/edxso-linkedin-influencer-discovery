@@ -16,7 +16,7 @@ from app.schemas.results import commenter_view, iso_utc, post_view, run_view
 type ExportFormat = Literal["csv", "json"]
 
 _SCORES = ("persona_fit", "multi_school_reach", "engagement_depth", "total_score")
-_METADATA = ("run_id", "phrase", "data_source", "generated_at")
+_METADATA = ("run_id", "phrase", "data_source", "generated_at", "analysis_quality")
 _CSV_FIELDS = (
     *_METADATA,
     "link_id",
@@ -40,6 +40,7 @@ _CSV_FIELDS = (
     "explanation",
     "weak_identity",
     "needs_review",
+    "analysis_status",
     "is_test_record",
     "post_url",
     "post_author",
@@ -120,6 +121,7 @@ class ExportSnapshot:
                 "explanation": person["explanation"],
                 "weak_identity": person["weak_identity"],
                 "needs_review": person["needs_review"],
+                "analysis_status": person["analysis_status"],
                 "is_test_record": person["is_test_record"],
                 "post_url": post["url"],
                 "post_author": post["author_name"],

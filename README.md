@@ -33,16 +33,18 @@ npm run dev -- --hostname 127.0.0.1
 
 Open <http://localhost:3000>. FastAPI docs are at <http://localhost:8000/docs>; `/health` is a liveness check. Keep both services local; there is no production authentication. For a production frontend build, set `NEXT_PUBLIC_API_BASE_URL` **before** `npm run build`.
 
+On macOS/Linux, copy `.env.example` to `.env` only if it does not exist, then run the same backend commands from `backend/` using `python3 -m venv .venv`, `source .venv/bin/activate`, and `python` instead of the Windows executable path. For the frontend, use `export NEXT_PUBLIC_API_BASE_URL=http://localhost:8000` before the same npm commands.
+
 ### Environment variables
 
 Backend `Settings` always loads the **repository-root `.env`**; environment variables override it. Relative backend file paths are based on the repo root. Next.js reads its own environment (use the PowerShell variable above or a frontend `.env.local` with only the public API URL). Never put keys in `NEXT_PUBLIC_*` or commit any `.env`.
 
 | Settings | Purpose |
 | --- | --- |
-| `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` | Chat; for Gemini use `https://generativelanguage.googleapis.com/v1beta/openai/` and `gemini-3.8-flash`. |
+| `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` | Primary OpenAI-compatible chat; for Gemini use `https://generativelanguage.googleapis.com/v1beta/openai/` and [`gemini-3.8-flash`](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash). |
+| `LLM_FALLBACK_BASE_URL`, `LLM_FALLBACK_API_KEY`, `LLM_FALLBACK_MODEL` | Optional chat provider; set all three or leave them blank. For example, `https://api.groq.com/openai/v1` and [`llama-3.3-70b-versatile`](https://console.groq.com/docs/models) if available to your Groq account. Use only providers authorized to process the input. |
 | `EMBEDDING_BASE_URL`, `EMBEDDING_API_KEY`, `EMBEDDING_MODEL` | Embeddings; same Gemini base URL, model `gemini-embedding-001`. |
 | `LLM_BATCH_SIZE`, `LLM_USE_RESPONSE_FORMAT`, `LLM_MAX_CALLS`, `EXPLAIN_WITH_LLM` | Chat batch size (5), JSON response format hint (on), optional per-run HTTP call cap, and optional evidence selection (off). |
-| `RANKING_SIM_LOW`, `RANKING_SIM_HIGH` | Placeholder cosine calibration (0.15, 0.65). |
 | `DATA_MODE`, `TEST_DATASET_PATH`, `SUPPLIED_FILE_PATH` | Default provider registry mode and input paths. |
 | `DATA_PROVIDER_NAME`, `DATA_PROVIDER_BASE_URL`, `DATA_PROVIDER_API_KEY`, `DATA_PROVIDER_SEARCH_PATH`, `DATA_PROVIDER_COMMENTS_PATH`, `DATA_PROVIDER_FIELD_MAPPING` | Licensed vendor configuration. Field mapping uses dotted paths under `posts` and `comments`, with optional `_items` for the array. Search receives `phrase`/`limit`; comments receive `post_url` and optional `post_id`. |
 | `SQLITE_DB_PATH`, `POSTS_PER_RUN`, `RETENTION_DAYS`, `COMMENT_EXCERPT_MAX_CHARS` | Local DB path, post cap (5), retention policy for purge (30 days), stored excerpt cap (up to 280). |
@@ -73,6 +75,8 @@ python -m cli audit
 ```
 
 CSV preserves one row per comment link and neutralizes spreadsheet formulas. JSON groups the same links under posts and under commenters. Both use the run completion time for deterministic `generated_at`. The UI shows `comments_retrieved` against `comment_count_reported` (also `expected_comment_count`). `phrase_match` is `exact|variant|none`, deliberately not the PRD's `semantic`: discovery recognizes normalized variants and excludes `none` from results.
+
+`analysis_quality` is `full`, `partial`, or `degraded` for new ranked runs. Affected rows show `analysis_status=unclassified` and `needs_review`; their scores use embeddings and observed repeat engagement only. Do not interpret them as hybrid ranking or verified persona fit. See the [technical note](TECHNICAL_NOTE.md) for the contrastive scoring method and verification limits.
 
 ```mermaid
 erDiagram

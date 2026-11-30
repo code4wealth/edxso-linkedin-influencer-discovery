@@ -90,7 +90,9 @@ def model_run(db: Session) -> tuple[str, LlmClient, FakeModel]:
     )
     return (
         run_id,
-        LlmClient(db, run_id, settings=settings, transport=httpx.MockTransport(fake)),
+        LlmClient(
+            db, run_id, settings=settings, transport=httpx.MockTransport(fake), jitter=lambda *_: 0
+        ),
         fake,
     )
 
@@ -114,6 +116,8 @@ def test_analysis_batched_grounded_and_cached(
         0.8,
     )
     assert strong.organization is None and strong.best_anchor == "consultant_advisor"
+    assert strong.signals_json["contrastive_margin"] == 2
+    assert strong.signals_json["contrastive_similarity"] == 1
     assert strong.input_hash and len(strong.input_hash) == 64
     assert strong.evidence_json == {
         "evidence": [{"field": "headline", "quote": strong.headline.upper()}]
@@ -302,7 +306,10 @@ def test_exhausted_chat_retries_still_rank_and_warn(
     assert caplog.text.count("http_status=503 finish_reason=unknown content_length=0") == 6
     assert client.chat_unavailable
     people = rank_run(db, run_id, client=client)
-    assert len(people) == 50 and all(p.needs_review for p in people)
+    assert len(people) == 50 and all(
+        p.needs_review and p.persona_label == "unclassified" for p in people
+    )
+    assert db.get(Run, run_id).config_json["analysis_quality"] == "degraded"
     assert any("50 commenter(s)" in warning for warning in db.get(Run, run_id).warnings_json)
 
 
@@ -324,3 +331,89 @@ def test_semantic_only_advisor_outranks_keyword_stuffing(
 
     assert analyze_run(db, run_id, client) == 0 and client.call_count == 12
     assert db.get(Run, run_id).stage == 4 and advisor.rank is None
+
+
+@pytest.mark.parametrize("fail_with_timeout", [False, True])
+def test_chat_circuit_switches_to_configured_fallback_and_caches(
+    db: Session, model_run: tuple[str, LlmClient, FakeModel], fail_with_timeout: bool
+) -> None:
+    run_id, original, fake = model_run
+    settings = original.settings.model_copy(
+        update={
+            "llm_fallback_base_url": "https://fallback.example.invalid/v1",
+            "llm_fallback_model": "fallback-model",
+            "llm_fallback_api_key": original.settings.llm_api_key,
+        }
+    )
+    hosts = []
+    pauses = []
+
+    def fallback(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/embeddings"):
+            return fake(request)
+        hosts.append(request.url.host)
+        assert request.extensions["timeout"]["read"] == 12
+        if request.url.host == "ai.example.invalid":
+            if fail_with_timeout:
+                raise httpx.ReadTimeout("mock timeout", request=request)
+            return httpx.Response(503, headers={"Retry-After": "5"})
+        assert json.loads(request.content)["model"] == "fallback-model"
+        return fake(request)
+
+    transport = httpx.MockTransport(fallback)
+    client = LlmClient(
+        db,
+        run_id,
+        settings=settings,
+        transport=transport,
+        wait=pauses.append,
+        jitter=lambda _low, high: high,
+    )
+    assert analyze_run(db, run_id, client) == 0
+    assert db.get(Run, run_id).config_json["analysis_quality"] == "full"
+    assert hosts == ["ai.example.invalid"] * 2 + ["fallback.example.invalid"] * 10
+    assert pauses == ([2.5] if fail_with_timeout else [5])
+    assert client.call_count == 14
+    fresh = LlmClient(db, run_id, settings=settings, transport=transport)
+    assert analyze_run(db, run_id, fresh) == 0 and fresh.call_count == 0
+
+
+@pytest.mark.parametrize("invalid", ["count", "dimensions", None])
+def test_embeddings_with_no_indices_use_position_and_validate_shape(
+    model_run: tuple[str, LlmClient, FakeModel], invalid: str | None
+) -> None:
+    _, client, _ = model_run
+    vectors = [[0.1], [0.3]]
+    if invalid == "count":
+        vectors.pop()
+    if invalid == "dimensions":
+        vectors[1].append(0.5)
+    client.transport = httpx.MockTransport(
+        lambda _: httpx.Response(200, json={"data": [{"embedding": v} for v in vectors]})
+    )
+    if invalid:
+        with pytest.raises(LlmClientError, match="validation twice"):
+            client.embed(["first", "second"])
+    else:
+        assert client.embed(["first", "second"]) == vectors
+
+
+def test_interrupted_chat_keeps_completed_people_and_retries_only_missing(
+    db: Session, model_run: tuple[str, LlmClient, FakeModel]
+) -> None:
+    run_id, client, fake = model_run
+
+    def fail_after_first_batch(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/embeddings") or not fake.batch_sizes:
+            return fake(request)
+        return httpx.Response(503)
+
+    client.transport = httpx.MockTransport(fail_after_first_batch)
+    client.wait = lambda _: None
+    assert analyze_run(db, run_id, client) == 45
+    assert db.get(Run, run_id).config_json["analysis_quality"] == "partial"
+    assert len(fake.batch_sizes) == 1
+    recovered = LlmClient(db, run_id, settings=client.settings, transport=httpx.MockTransport(fake))
+    assert analyze_run(db, run_id, recovered) == 0
+    assert recovered.call_count == 9
+    assert db.get(Run, run_id).config_json["analysis_quality"] == "full"
