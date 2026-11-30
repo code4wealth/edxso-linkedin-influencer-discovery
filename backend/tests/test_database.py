@@ -1,4 +1,3 @@
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -8,36 +7,8 @@ from sqlalchemy import inspect, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.config import get_settings
 from app.db.models import LABELED_TEST_DATASET, Commenter, Post, PostCommentLink, Run, utc_now
 from app.db.session import create_database_engine
-
-
-@pytest.fixture
-def database_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
-    path = tmp_path / "data" / "test.sqlite3"
-    monkeypatch.setenv("DATABASE_PATH", str(path))
-    get_settings.cache_clear()
-    try:
-        yield path
-    finally:
-        get_settings.cache_clear()
-
-
-@pytest.fixture
-def migration_config() -> Config:
-    return Config(Path(__file__).resolve().parents[1] / "alembic.ini")
-
-
-@pytest.fixture
-def db(database_path: Path, migration_config: Config) -> Iterator[Session]:
-    command.upgrade(migration_config, "head")
-    engine = create_database_engine(database_path)
-    try:
-        with Session(engine) as session:
-            yield session
-    finally:
-        engine.dispose()
 
 
 def seed_run(db: Session) -> tuple[Run, Post, Commenter]:
@@ -79,6 +50,53 @@ def test_initial_migration_round_trip(database_path: Path, migration_config: Con
         engine.dispose()
 
 
+def test_ingestion_migration_preserves_existing_links(
+    database_path: Path, migration_config: Config
+) -> None:
+    command.upgrade(migration_config, "0001_initial_schema")
+    engine = create_database_engine(database_path)
+    try:
+        with engine.begin() as connection:
+            connection.exec_driver_sql("""
+                INSERT INTO runs
+                    (id, phrase, data_source, mode, status, stage, warnings_json,
+                     config_json, created_at)
+                VALUES ('r', 'fixture', 'LABELED_TEST_DATASET', 'test', 'running', 3,
+                        '[]', '{}', '2025-01-01')
+            """)
+            connection.exec_driver_sql("""
+                INSERT INTO posts
+                    (id, run_id, url, author_name, posted_at, snippet, phrase_match,
+                     comments_retrieved)
+                VALUES ('p', 'r', 'https://example.invalid/p', 'Fixture', '2025-01-01',
+                        'Snippet', 'semantic', 1)
+            """)
+            connection.exec_driver_sql("""
+                INSERT INTO commenters
+                    (id, run_id, identity_key, display_name, signals_json,
+                     evidence_json, weak_identity, needs_review, is_test_record)
+                VALUES ('c', 'r', 'fixture', 'Fixture', '{}', '{}', 1, 0, 1)
+            """)
+            connection.exec_driver_sql("""
+                INSERT INTO post_comment_links
+                    (id, run_id, post_id, commenter_id, comment_excerpt, comment_hash)
+                VALUES ('l', 'r', 'p', 'c', 'Fixture', 'fixture')
+            """)
+        command.upgrade(migration_config, "head")
+        with Session(engine) as session:
+            assert session.get(Post, "p").phrase_match == "variant"
+            assert session.get(Run, "r").stage_statuses == {}
+            assert session.get(PostCommentLink, "l").commenter_id == "c"
+        command.downgrade(migration_config, "0001_initial_schema")
+        with engine.connect() as connection:
+            assert (
+                connection.exec_driver_sql("SELECT phrase_match FROM posts").scalar() == "semantic"
+            )
+            assert connection.exec_driver_sql("SELECT id FROM post_comment_links").scalar() == "l"
+    finally:
+        engine.dispose()
+
+
 def test_link_persists_and_run_deletion_cascades(db: Session) -> None:
     run, post, commenter = seed_run(db)
     db.add(
@@ -102,15 +120,19 @@ def test_link_persists_and_run_deletion_cascades(db: Session) -> None:
         assert db.scalars(select(model)).all() == []
 
 
-@pytest.mark.parametrize("mismatch", ["post", "commenter"])
-def test_links_cannot_cross_runs(db: Session, mismatch: str) -> None:
+@pytest.mark.parametrize("mismatch", ["post", "commenter", "missing_post", "missing_commenter"])
+def test_links_reject_missing_or_cross_run_parents(db: Session, mismatch: str) -> None:
     run, post, commenter = seed_run(db)
     _, other_post, other_commenter = seed_run(db)
+    post_id = {"post": other_post.id, "missing_post": "absent"}.get(mismatch, post.id)
+    commenter_id = {"commenter": other_commenter.id, "missing_commenter": "absent"}.get(
+        mismatch, commenter.id
+    )
     db.add(
         PostCommentLink(
             run_id=run.id,
-            post_id=other_post.id if mismatch == "post" else post.id,
-            commenter_id=other_commenter.id if mismatch == "commenter" else commenter.id,
+            post_id=post_id,
+            commenter_id=commenter_id,
             comment_excerpt="Synthetic fixture excerpt.",
             comment_hash="fixture-link-2",
         )

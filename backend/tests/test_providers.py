@@ -1,9 +1,7 @@
 import json
 import re
-import socket
 from collections import Counter
 from pathlib import Path
-from typing import NoReturn
 from urllib.parse import urlsplit
 
 import pytest
@@ -18,15 +16,7 @@ PHRASE = "K12 B2B Sales"
 TEST_SOURCE = "LABELED_TEST_DATASET"
 FIXTURE = PROJECT_ROOT / "backend/data/test_dataset/dataset.json"
 POST_URL = "https://example.invalid/test/post/1"
-
-
-@pytest.fixture(autouse=True)
-def block_sockets(monkeypatch: pytest.MonkeyPatch) -> None:
-    def deny_network(*args: object, **kwargs: object) -> NoReturn:
-        raise AssertionError("Network access is forbidden in provider tests")
-
-    for name in ("socket", "getaddrinfo", "gethostbyname", "gethostbyname_ex", "gethostbyaddr"):
-        monkeypatch.setattr(socket, name, deny_network)
+pytestmark = pytest.mark.usefixtures("block_sockets")
 
 
 def test_record_schema_truncates_text() -> None:

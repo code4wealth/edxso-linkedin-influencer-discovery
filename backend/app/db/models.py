@@ -40,11 +40,12 @@ class Run(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    phrase: Mapped[str] = mapped_column(String(120))
+    phrase: Mapped[str] = mapped_column(String(200))
     data_source: Mapped[str] = mapped_column(String(64))
     mode: Mapped[str] = mapped_column(String(8))
     status: Mapped[str] = mapped_column(String(24), default="running")
     stage: Mapped[int] = mapped_column(default=1)
+    stage_statuses: Mapped[dict[str, str]] = mapped_column(JSON, default=dict, server_default="{}")
     warnings_json: Mapped[list[str]] = mapped_column(JSON, default=list)
     config_json: Mapped[dict[str, int | str | bool]] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(default=utc_now)
@@ -60,14 +61,14 @@ class Post(Base):
             "instr(snippet, char(0)) = 0 AND length(snippet) <= 300",
             name="ck_posts_snippet_length",
         ),
-        CheckConstraint("phrase_match IN ('exact', 'semantic')", name="ck_posts_phrase_match"),
+        CheckConstraint("phrase_match IN ('exact', 'variant')", name="ck_posts_phrase_match"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     run_id: Mapped[str] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"), index=True)
     url: Mapped[str] = mapped_column(Text)
     author_name: Mapped[str]
-    posted_at: Mapped[datetime]
+    posted_at: Mapped[datetime | None]
     snippet: Mapped[str] = mapped_column(String(300))
     provider_ref: Mapped[str | None]
     phrase_match: Mapped[str] = mapped_column(String(8))
