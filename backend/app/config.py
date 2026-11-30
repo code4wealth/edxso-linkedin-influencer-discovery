@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import PositiveInt, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -15,10 +16,12 @@ class Settings(BaseSettings):
     database_path: Path = Path("backend/data/edxso.sqlite3")
     retention_days: PositiveInt = 30
     posts_per_run: PositiveInt = 5
+    data_mode: Literal["api", "supplied", "test"] = "test"
+    test_dataset_path: Path = Path("backend/data/test_dataset/dataset.json")
 
-    @field_validator("database_path")
+    @field_validator("database_path", "test_dataset_path")
     @classmethod
-    def resolve_database_path(cls, path: Path) -> Path:
+    def resolve_project_path(cls, path: Path) -> Path:
         return (PROJECT_ROOT / path).resolve()
 
 
