@@ -90,6 +90,7 @@ def test_fetch_comments_preserves_links_and_case_data_safely() -> None:
 
     weak = [comment for comment in comments if comment.weak_identity]
     assert len(weak) == 1
+    assert json.loads(weak[0].model_dump_json())["weak_identity"] is True
     assert any("Weak identity: 1" in warning for warning in result.warnings)
     assert any("Contact redactions: 4" in warning for warning in result.warnings)
     assert any(
@@ -105,7 +106,9 @@ def test_fetch_comments_preserves_links_and_case_data_safely() -> None:
     for comment in comments:
         exposed = comment.comment_text + (comment.headline or "")
         assert "test@example.invalid" not in exposed and "555-0100" not in exposed
-        assert "_test_case" not in comment.model_dump()
+        serialized = comment.model_dump()
+        assert "_test_case" not in serialized
+        assert serialized["weak_identity"] is (comment is weak[0])
 
 
 def test_fetch_is_limited_to_selected_posts() -> None:

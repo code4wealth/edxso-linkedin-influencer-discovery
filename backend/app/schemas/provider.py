@@ -7,6 +7,7 @@ from pydantic import (
     Field,
     NonNegativeInt,
     StringConstraints,
+    computed_field,
     field_validator,
 )
 
@@ -56,6 +57,7 @@ class CommentRecord(BaseModel):
     def truncate_comment(cls, value: str) -> str:
         return value[:COMMENT_TEXT_LIMIT]
 
+    @computed_field
     @property
     def weak_identity(self) -> bool:
         """The provider could supply neither a profile URL nor an ID."""
