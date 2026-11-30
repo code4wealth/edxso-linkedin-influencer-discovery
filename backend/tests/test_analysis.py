@@ -144,33 +144,87 @@ def test_malformed_retried_once_then_needs_review(
     assert analyze_run(db, run_id, client) == 50 and client.call_count == 0
 
 
+@pytest.mark.parametrize(
+    ("finish", "content", "error_type"),
+    [
+        ("length", '{"valid": true}', "TruncatedChatOutput"),
+        ("stop", None, "EmptyChatOutput"),
+        ("stop", "  ", "EmptyChatOutput"),
+        ("stop", "PRIVATE_SENTINEL", "JSONDecodeError"),
+    ],
+)
 def test_invalid_chat_repairs_once_and_logs_only_safe_metadata(
     model_run: tuple[str, LlmClient, FakeModel],
     caplog: pytest.LogCaptureFixture,
+    finish: str,
+    content: str | None,
+    error_type: str,
 ) -> None:
-    _, client, fake = model_run
-    marker = "PRIVATE_SENTINEL"
+    _, client, _ = model_run
+    parsed = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         if client.call_count == 1:
             return httpx.Response(
                 200,
                 json={
-                    "choices": [{"finish_reason": "length", "message": {"content": marker}}],
+                    "choices": [{"finish_reason": finish, "message": {"content": content}}],
                     "usage": {"prompt_tokens": 7, "completion_tokens": 4, "total_tokens": 11},
                 },
             )
         assert "Repair:" in json.loads(request.content)["messages"][0]["content"]
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": '{"repaired": true}'}}]}
+        )
+
+    def parse(text: str) -> dict[str, bool]:
+        value = json.loads(text)
+        parsed.append(value)
+        return value
+
+    client.transport = httpx.MockTransport(handler)
+    assert client.structured_chat("Return JSON.", "Fixture", parse) == {"repaired": True}
+    assert parsed == [{"repaired": True}]
+    assert client.call_count == 2 and client.token_usage["total_tokens"] == 11
+    assert (
+        f"http_status=200 finish_reason={finish} content_length={len(content or '')} "
+        f"error_type={error_type}" in caplog.text
+    )
+    assert "PRIVATE_SENTINEL" not in caplog.text and "Bearer" not in caplog.text
+
+
+@pytest.mark.parametrize("use_response_format", [True, False])
+def test_groq_gpt_oss_reasoning_budget_and_json_negotiation(
+    model_run: tuple[str, LlmClient, FakeModel], use_response_format: bool
+) -> None:
+    _, client, fake = model_run
+    client.settings = client.settings.model_copy(
+        update={
+            "llm_base_url": "https://api.groq.com/openai/v1",
+            "llm_model": "openai/gpt-oss-120b",
+        }
+    )
+    client.use_response_format = use_response_format
+    requested = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        assert body["reasoning_effort"] == "low" and body["include_reasoning"] is False
+        requested.append((body.get("response_format"), body["max_completion_tokens"]))
+        if "response_format" in body:
+            return httpx.Response(400)
+        if body["max_completion_tokens"] == 4096:
+            return httpx.Response(
+                200, json={"choices": [{"finish_reason": "length", "message": {}}]}
+            )
+        assert "Repair:" in body["messages"][0]["content"]
         return fake(request)
 
     client.transport = httpx.MockTransport(handler)
+    client.max_calls = 3
     assert client.classify({"id": AnalysisInput("Advisor", (), ())})["id"] is not None
-    assert client.call_count == 2 and client.token_usage["total_tokens"] == 11
-    assert (
-        "http_status=200 finish_reason=length content_length=16 error_type=JSONDecodeError"
-        in caplog.text
-    )
-    assert marker not in caplog.text and "Bearer" not in caplog.text
+    expected = [({"type": "json_object"}, 4096)] if use_response_format else []
+    assert requested == [*expected, (None, 4096), (None, 8192)]
 
 
 def test_untrusted_text_cannot_close_its_delimiter() -> None:
@@ -229,7 +283,9 @@ def test_response_format_rejection_remembers_fallback(
     formats = []
 
     def reject(request: httpx.Request) -> httpx.Response:
-        formats.append("response_format" in json.loads(request.content))
+        body = json.loads(request.content)
+        assert not {"reasoning_effort", "include_reasoning", "max_completion_tokens"} & body.keys()
+        formats.append("response_format" in body)
         return httpx.Response(400) if formats[-1] else fake(request)
 
     client.transport = httpx.MockTransport(reject)

@@ -41,6 +41,14 @@ class InvalidModelOutput(LlmClientError):
     pass
 
 
+class TruncatedChatOutput(InvalidModelOutput):
+    pass
+
+
+class EmptyChatOutput(InvalidModelOutput):
+    pass
+
+
 class ModelUnavailable(LlmClientError):
     pass
 
@@ -52,7 +60,7 @@ class ModelHTTPError(LlmClientError):
 
 
 class _Message(BaseModel):
-    content: str
+    content: str | None = None
 
 
 class _Choice(BaseModel):
@@ -80,6 +88,8 @@ _FENCE = re.compile(r"\A```(?:json)?\s*(.*?)\s*```\Z", re.IGNORECASE | re.DOTALL
 _REQUEST_LOCK = Lock()
 EMBEDDING_BATCH_LIMIT = 50
 _FINISH_REASONS = {"stop", "length", "content_filter", "tool_calls", "function_call"}
+_GROQ_GPT_OSS = {"openai/gpt-oss-20b", "openai/gpt-oss-120b"}
+_GROQ_COMPLETION_BUDGET = 4096
 _log = logging.getLogger(__name__)
 
 
@@ -351,18 +361,28 @@ class LlmClient:
     def _structured_chat_on[T](
         self, service: ChatService, system: str, prompt: str, parse: Callable[[str], T]
     ) -> T:
+        endpoint, _, model = self._service(service)
+        # Groq documents JSON Object Mode and low reasoning effort for these GPT-OSS models.
+        groq_gpt_oss = endpoint.host == "api.groq.com" and model in _GROQ_GPT_OSS
+        completion_budget = _GROQ_COMPLETION_BUDGET
         for repair in (False, True):
             instruction = system
             if repair:
                 instruction += (
                     "\nRepair: produce valid JSON only, with every required field and ID."
                 )
-            data = {
+            data: dict[str, object] = {
                 "messages": [
                     {"role": "system", "content": instruction},
                     {"role": "user", "content": prompt},
                 ]
             }
+            if groq_gpt_oss:
+                data.update(
+                    reasoning_effort="low",
+                    include_reasoning=False,
+                    max_completion_tokens=completion_budget,
+                )
             if self.use_response_format and service not in self._plain_chat:
                 try:
                     response = self._post(
@@ -389,7 +409,11 @@ class LlmClient:
                             raw := message.get("content"), str
                         ):
                             length = len(raw)
-                content = _Chat.model_validate(payload).choices[0].message.content.strip()
+                if finish == "length":
+                    raise TruncatedChatOutput("Chat completion reached its token limit.")
+                content = (_Chat.model_validate(payload).choices[0].message.content or "").strip()
+                if not content:
+                    raise EmptyChatOutput("Chat completion contained no answer.")
                 fenced = _FENCE.fullmatch(content)
                 return parse(fenced[1] if fenced else content)
             except (
@@ -399,7 +423,8 @@ class LlmClient:
                 UnicodeError,
             ) as error:
                 self._chat_failure(response.status_code, error, finish, length)
-                continue
+                if isinstance(error, (TruncatedChatOutput, EmptyChatOutput)):
+                    completion_budget = 2 * _GROQ_COMPLETION_BUDGET
         raise InvalidModelOutput("Chat response failed structured validation twice.")
 
     def classify(self, items: dict[str, AnalysisInput]) -> dict[str, CommenterAnalysis | None]:
