@@ -1,40 +1,94 @@
-# EDXSO LinkedIn School Influencer Discovery Tool
+# EDXSO LinkedIn School Influencer Discovery
 
-**Status: Step 7 - local API and CLI through ranking and export.** The offline fixture is always labeled `LABELED_TEST_DATASET`. The other adapters require lawfully obtained files (`SUPPLIED`) or licensed vendor access (`API`); the tool never connects to LinkedIn directly. The Next.js results UI and final demo are next on the roadmap.
+**Status:** Local MVP (Next.js, FastAPI, CLI, SQLite and CSV/JSON exports). Enter an outreach phrase, rank commenters by K–12 relevance, and trace each result back to its posts and comment excerpts. This tool does not scrape, sign in to LinkedIn, or send outreach messages.
 
-## Run locally
+| Mode | Data source | Input |
+| --- | --- | --- |
+| `test` | `LABELED_TEST_DATASET` | [Fictional fixture](backend/data/test_dataset/README.md), not real profiles. |
+| `supplied` | `SUPPLIED` | Lawfully acquired JSON ([template](backend/data/supplied/template.json)), or `posts.csv` and `comments.csv` via CLI. URLs alone are not sufficient. |
+| `api` | `API` | An authorized licensed vendor; disabled when unconfigured. |
 
-With Python 3.12 or newer, copy `.env.example` to `.env` at the repo root if you want to override defaults. From `backend/`, using a virtual environment:
+## Local setup (Windows PowerShell)
 
-```sh
-python -m pip install -e ".[dev]"
-python -m alembic upgrade head
-python -m uvicorn app.main:app --port 8000 --no-access-log
+Use Python 3.12+ and Node.js 20.9+. From the repository root:
+
+```powershell
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+# Edit the root .env with your authorized model connection settings before running.
+Set-Location backend
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe -m alembic upgrade head
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8000 --no-access-log
 ```
 
-`GET http://localhost:8000/health` returns `{"status":"ok"}`. This is a liveness check, not a database readiness check. Alembic creates the SQLite database locally; relative `SQLITE_DB_PATH` values are resolved from the repo root.
+In a second terminal, from the repository root:
 
-```sh
-python -m cli --help
-python -m pytest -q
-ruff check .
-ruff format --check .
+```powershell
+Set-Location frontend
+$env:NEXT_PUBLIC_API_BASE_URL = 'http://localhost:8000'
+npm ci
+npm run dev -- --hostname 127.0.0.1
 ```
 
-`Settings` reads the repository-root `.env`, not a file relative to the current working directory. With compatible chat and embedding settings, run `python -m cli run --phrase "K12 B2B Sales" --mode test --export-dir ./exports`. Use `list-runs` to see saved runs, `purge --run-id ID` to remove one, or `purge` to apply `RETENTION_DAYS`. `python -m cli audit` checks the source, dataset, and database and exits nonzero on failure.
+Open <http://localhost:3000>. FastAPI docs are at <http://localhost:8000/docs>; `/health` is a liveness check. Keep both services local; there is no production authentication. For a production frontend build, set `NEXT_PUBLIC_API_BASE_URL` **before** `npm run build`.
 
-To export an existing ranked run, use `python -m cli export --run-id ID --format both --out ./exports` or download `/api/runs/{id}/export.csv` and `/api/runs/{id}/export.json`. CSV repeats commenter data once per comment link and neutralizes spreadsheet formulas; JSON groups commenters and posts in both directions without dropping repeated comments. For reproducible exports, `generated_at` is the stored completion time. Purging a run does not delete files you previously downloaded.
+### Environment variables
 
-Run endpoints are documented at `/docs`. For supplied mode, send `supplied_data` inline or post the JSON payload to `/api/runs/{id}/supplied` once the run is `awaiting_data`. Keep the unauthenticated API bound to localhost; it is not intended for public deployment.
+Backend `Settings` always loads the **repository-root `.env`**; environment variables override it. Relative backend file paths are based on the repo root. Next.js reads its own environment (use the PowerShell variable above or a frontend `.env.local` with only the public API URL). Never put keys in `NEXT_PUBLIC_*` or commit any `.env`.
 
-The Python registry (`app.providers.registry.get_provider`) uses `DATA_MODE` unless a mode is passed explicitly. The `test` mode reads the local [synthetic fixture](backend/data/test_dataset/README.md), configurable with `TEST_DATASET_PATH` relative to the repo root.
+| Settings | Purpose |
+| --- | --- |
+| `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` | Chat; for Gemini use `https://generativelanguage.googleapis.com/v1beta/openai/` and `gemini-3.8-flash`. |
+| `EMBEDDING_BASE_URL`, `EMBEDDING_API_KEY`, `EMBEDDING_MODEL` | Embeddings; same Gemini base URL, model `gemini-embedding-001`. |
+| `LLM_BATCH_SIZE`, `LLM_USE_RESPONSE_FORMAT`, `LLM_MAX_CALLS`, `EXPLAIN_WITH_LLM` | Chat batch size (5), JSON response format hint (on), optional per-run HTTP call cap, and optional evidence selection (off). |
+| `RANKING_SIM_LOW`, `RANKING_SIM_HIGH` | Placeholder cosine calibration (0.15, 0.65). |
+| `DATA_MODE`, `TEST_DATASET_PATH`, `SUPPLIED_FILE_PATH` | Default provider registry mode and input paths. |
+| `DATA_PROVIDER_NAME`, `DATA_PROVIDER_BASE_URL`, `DATA_PROVIDER_API_KEY`, `DATA_PROVIDER_SEARCH_PATH`, `DATA_PROVIDER_COMMENTS_PATH`, `DATA_PROVIDER_FIELD_MAPPING` | Licensed vendor configuration. Field mapping uses dotted paths under `posts` and `comments`, with optional `_items` for the array. Search receives `phrase`/`limit`; comments receive `post_url` and optional `post_id`. |
+| `SQLITE_DB_PATH`, `POSTS_PER_RUN`, `RETENTION_DAYS`, `COMMENT_EXCERPT_MAX_CHARS` | Local DB path, post cap (5), retention policy for purge (30 days), stored excerpt cap (up to 280). |
+| `FRONTEND_ORIGIN`, `NEXT_PUBLIC_API_BASE_URL` | Browser origin allowed by FastAPI (default `http://localhost:3000`), and backend URL baked into the frontend (default `http://localhost:8000`). |
 
-- `supplied`: set `SUPPLIED_FILE_PATH` to a JSON file ([placeholder template](backend/data/supplied/template.json)) or a directory containing `posts.csv` and `comments.csv`. Comments are required; URLs alone cannot be used to fetch them. `SuppliedProvider` also accepts an inline dict from the caller.
-- `api`: configure a licensed vendor base URL, bearer key, search path (GET `phrase`, `limit`), and comment path (GET `post_url`, optional `post_id`). Set `DATA_PROVIDER_FIELD_MAPPING` as JSON, with `posts` and `comments` objects mapping expected fields to dotted vendor paths. An optional `_items` path selects the array, e.g. `{"posts":{"_items":"data.items","url":"permalink"}}`. The endpoints must return all intended items in their responses; if the vendor caps data, reported counts expose gaps. No redirects are followed. A 429 is retried once after `Retry-After` (delays over 60 seconds are left to the caller).
-- Adapter phrase labels are `exact`, `variant` (case/hyphen-normalized), and `none`. Discovery never stores `none` candidates.
+## API and CLI
 
-The Python runner `app.pipeline.runner.run_stages_1_to_3` ingests posts, deduplicates commenters, and saves links in one transaction. Pass the returned `run_id` to rerun without creating duplicates. The runner checks for unlinked commenters before committing, and SQLite rejects links across runs. See the [pipeline spec](docs/specs/pipeline-stages-1-3.md).
+| API | Purpose |
+| --- | --- |
+| `GET /health`, `GET /api/providers` | Health and provider configuration status. |
+| `POST /api/runs` | Start `{phrase, mode, posts_per_run?, supplied_data?}`; returns `{run_id}`. |
+| `POST /api/runs/{id}/supplied` | Upload JSON to a supplied run waiting in `awaiting_data`; not needed with inline `supplied_data`. |
+| `GET /api/runs`, `GET /api/runs/{id}` | Run list, progress and warnings. |
+| `GET /api/runs/{id}/posts`, `GET /api/runs/{id}/commenters?min_score=&persona=&limit=` | Post metadata/completeness and ranked people with post and comment links. |
+| `GET /api/runs/{id}/export.csv`, `GET /api/runs/{id}/export.json` | Download a completed snapshot. |
+| `DELETE /api/runs/{id}`, `POST /api/purge` | Delete a run, or purge by optional `older_than_days` (defaults to configured retention). Does not delete downloaded files. |
 
-Run `app.pipeline.analysis.analyze_run(session, run_id)` after ingestion to store semantic similarity, persona classifications, and verified evidence quotes. Configure the `LLM_*` and `EMBEDDING_*` connection settings in `.env` to use compatible endpoints. Only sanitized headlines and excerpts plus optional post context are sent; use services authorized to process the supplied data. Tests use a fake transport and require no credentials. Migration `0003_analysis` adds analysis metadata and a run-scoped cache, so unchanged reruns do not repeat requests.
+From `backend/` with the virtual environment active (or substitute `.\.venv\Scripts\python.exe`):
 
-Run `app.pipeline.ranking.rank_run(session, run_id)` after analysis. It returns commenters in rank order and stores the component scores, total, rank, and grounded explanation for each. Ranking itself makes no requests by default. See the [ranking spec](docs/specs/ranking.md) and [technical note](TECHNICAL_NOTE.md) for formulas, configuration, and limitations.
+```powershell
+python -m cli run --phrase "K12 B2B Sales" --mode test --posts 5 --top 25 --export-dir ./exports
+python -m cli run --phrase "K12 B2B Sales" --mode supplied --supplied-file PATH
+python -m cli run --phrase "K12 B2B Sales" --mode api
+python -m cli export --run-id ID --format both --out ./exports  # csv, json, or both
+python -m cli list-runs
+python -m cli purge --run-id ID        # or --older-than-days N
+python -m cli audit
+```
+
+CSV preserves one row per comment link and neutralizes spreadsheet formulas. JSON groups the same links under posts and under commenters. Both use the run completion time for deterministic `generated_at`. The UI shows `comments_retrieved` against `comment_count_reported` (also `expected_comment_count`). `phrase_match` is `exact|variant|none`, deliberately not the PRD's `semantic`: discovery recognizes normalized variants and excludes `none` from results.
+
+```mermaid
+erDiagram
+    RUNS ||--o{ POSTS : discovers
+    RUNS ||--o{ COMMENTERS : ranks
+    RUNS ||--o{ POST_COMMENT_LINKS : scopes
+    POSTS ||--o{ POST_COMMENT_LINKS : receives
+    COMMENTERS ||--|{ POST_COMMENT_LINKS : writes
+    RUNS ||--o{ LLM_CACHE : owns
+```
+
+## Limitations and deliverables
+
+Coverage depends on the authorized input. Reported counts expose gaps but cannot recover missing comments. Scores estimate relevance, not verified roles or influence. Check `needs_review` results before using them. Regex redaction is not anonymization. Local SQLite and in-process background tasks are not a durable multi-user service; schedule purge externally if you need automatic retention enforcement.
+
+- App: [`frontend/`](frontend/) and [`backend/`](backend/); migrations under [`backend/migrations/`](backend/migrations/).
+- [Technical note](TECHNICAL_NOTE.md), [demo script](docs/DEMO.md), and [acceptance and compliance evidence](docs/ASSIGNMENT_TRACEABILITY.md).
+- Demo exports: generated locally under `backend/exports/` by the CLI command above; not tracked. Prefer authorized real supplied data for the final walkthrough.
+- Checks: `python -m pytest -q`, `ruff check .`, `ruff format --check .`, `python -m cli audit`; from `frontend/`, `npm run lint` and `npm run build`.
