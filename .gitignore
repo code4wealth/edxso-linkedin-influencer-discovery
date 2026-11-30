@@ -24,3 +24,6 @@ frontend/node_modules/
 frontend/.next/
 frontend/*.tsbuildinfo
 frontend/next-env.d.ts
+
+backend/data/supplied/my_real.json
+exports/
