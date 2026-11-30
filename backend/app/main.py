@@ -1,7 +1,7 @@
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 
 from app.config import get_settings
 from app.routes.runs import router
@@ -14,6 +14,11 @@ app.add_middleware(
     allow_headers=["Content-Type"],
 )
 app.include_router(router)
+
+
+@app.get("/", include_in_schema=False)
+def dashboard() -> RedirectResponse:
+    return RedirectResponse(url=get_settings().frontend_origin)
 
 
 @app.exception_handler(RequestValidationError)

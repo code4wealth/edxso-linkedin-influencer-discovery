@@ -6,7 +6,7 @@ import pytest
 from pydantic import ValidationError
 from typer.testing import CliRunner
 
-from app.config import PROJECT_ROOT, Settings
+from app.config import PROJECT_ROOT, Settings, get_settings
 from app.main import app
 from cli import app as cli_app
 
@@ -25,6 +25,18 @@ def test_health_without_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
     assert not path.parent.exists()
+
+
+def test_root_redirects_to_dashboard() -> None:
+    async def request_root() -> httpx.Response:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            return await client.get("/")
+
+    response = asyncio.run(request_root())
+    assert response.status_code == 307
+    assert response.headers["location"] == get_settings().frontend_origin
 
 
 def test_settings_read_dotenv_and_environment(
