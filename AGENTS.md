@@ -90,3 +90,14 @@ npm run lint && npm run build
 
 ## Definition of done
 All acceptance criteria in `PRD.md` §10 pass, `python -m cli audit` is clean, tests green, `TECHNICAL_NOTE.md` completed, demo script runs end to end.
+
+## ALIGNMENT OVERRIDES (win over any conflicting prompt text; PRD.md sections 5-8 and 10 are authoritative)
+- API (PRD §7): GET /health; GET /api/providers; POST /api/runs {phrase, mode, posts_per_run?, supplied_data? optional inline}; POST /api/runs/{id}/supplied (upload payload for mode=supplied; a supplied run waits in status `awaiting_data` until uploaded unless supplied_data was inline); GET /api/runs; GET /api/runs/{id}; GET /api/runs/{id}/posts; GET /api/runs/{id}/commenters?min_score=&persona=&limit=; GET /api/runs/{id}/export.csv and /export.json; DELETE /api/runs/{id}; POST /api/purge.
+- CLI (PRD §8): `run --phrase --mode test|supplied|api [--posts 5] [--supplied-file PATH] [--top 25] [--export-dir]`; `export --run-id --format csv|json|both --out DIR`; `list-runs`; `purge --run-id ID | --older-than-days N`; `audit`.
+- Phrase validation: trimmed, 3-120 chars (Step 2 used 200: change it and update tests).
+- Env var names must match .env.example: SUPPLIED_FILE_PATH, NEXT_PUBLIC_API_BASE_URL, SQLITE_DB_PATH, POSTS_PER_RUN, FRONTEND_ORIGIN, RETENTION_DAYS, COMMENT_EXCERPT_MAX_CHARS. Add new settings to .env.example.
+- phrase_match values are exact|variant|none (intentional deviation from PRD's "semantic"); document in README + TECHNICAL_NOTE.
+- Non-functional: test-data run < 2 min; logs never contain API keys or full comment text (log ids/counts only); clear errors when keys are missing.
+- TECHNICAL_NOTE.md keeps the template's 6 headings in order: 1 System Architecture, 2 Data Retrieval and LinkedIn API Limitations, 3 AI/ML Ranking Method, 4 Privacy and Data Protection, 5 Limitations, 6 Local Setup. Fill every [TODO] with facts.
+- README: remove "Blueprint stage"/STARTER_PROMPT references, set a real Status, keep the deliverables map accurate.
+- Per-post completeness: posts store comments_retrieved vs comment_count_reported (Step 2's expected_comment_count is the same field; keep the name, expose both labels in API/export/UI).
