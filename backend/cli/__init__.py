@@ -13,6 +13,7 @@ from app.db.models import Commenter, Run
 from app.db.runs import list_runs as stored_runs
 from app.db.runs import purge_runs
 from app.db.session import get_session_factory
+from app.pipeline.export import ExportError, ExportFormat, load_snapshot
 from app.pipeline.orchestrator import PipelineError, run_pipeline
 from app.pipeline.runner import DEFAULT_PHRASE, normalize_phrase
 from app.providers.base import ProviderDataError
@@ -42,7 +43,36 @@ def fail(message: str) -> typer.Exit:
 
 
 def _export(session: Session, run_id: str, format_: Format, out: Path) -> None:
-    raise fail("Export is not implemented yet.")
+    formats: tuple[ExportFormat, ...]
+    match format_:
+        case Format.CSV:
+            formats = ("csv",)
+        case Format.JSON:
+            formats = ("json",)
+        case _:
+            formats = ("csv", "json")
+    try:
+        snapshot = load_snapshot(session, run_id)
+        files = {
+            out / snapshot.filename(kind): snapshot.render(kind).encode("utf-8") for kind in formats
+        }
+        out.mkdir(parents=True, exist_ok=True)
+        for path, data in files.items():
+            if path.exists() and path.read_bytes() != data:
+                raise ExportError(
+                    "A different export already exists; choose another output directory."
+                )
+        for path, data in files.items():
+            if not path.exists():
+                with path.open("xb") as file:
+                    file.write(data)
+            typer.echo(f"Wrote {path}")
+    except ExportError as error:
+        raise fail(str(error)) from None
+    except OSError:
+        raise fail("Could not write the export files.") from None
+    except SQLAlchemyError:
+        raise fail("Database unavailable; run python -m alembic upgrade head first.") from None
 
 
 @app.command()

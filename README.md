@@ -1,6 +1,6 @@
 # EDXSO LinkedIn School Influencer Discovery Tool
 
-**Status: Step 6 - local API and CLI through ranking.** The offline fixture is always labeled `LABELED_TEST_DATASET`. The other adapters require lawfully obtained files (`SUPPLIED`) or licensed vendor access (`API`); the tool never connects to LinkedIn directly. Exports and the results UI are not implemented yet.
+**Status: Step 7 - local API and CLI through ranking and export.** The offline fixture is always labeled `LABELED_TEST_DATASET`. The other adapters require lawfully obtained files (`SUPPLIED`) or licensed vendor access (`API`); the tool never connects to LinkedIn directly. The Next.js results UI and final demo are next on the roadmap.
 
 ## Run locally
 
@@ -21,7 +21,9 @@ ruff check .
 ruff format --check .
 ```
 
-With compatible chat and embedding settings in the repository-root `.env`, run `python -m cli run --phrase "K12 B2B Sales" --mode test`. Use `list-runs` to see saved runs, `purge --run-id ID` to remove one, or `purge` to apply `RETENTION_DAYS`. `python -m cli audit` checks the source, dataset, and database and exits nonzero on failure. Export commands and routes are reserved for Step 7.
+`Settings` reads the repository-root `.env`, not a file relative to the current working directory. With compatible chat and embedding settings, run `python -m cli run --phrase "K12 B2B Sales" --mode test --export-dir ./exports`. Use `list-runs` to see saved runs, `purge --run-id ID` to remove one, or `purge` to apply `RETENTION_DAYS`. `python -m cli audit` checks the source, dataset, and database and exits nonzero on failure.
+
+To export an existing ranked run, use `python -m cli export --run-id ID --format both --out ./exports` or download `/api/runs/{id}/export.csv` and `/api/runs/{id}/export.json`. CSV repeats commenter data once per comment link and neutralizes spreadsheet formulas; JSON groups commenters and posts in both directions without dropping repeated comments. For reproducible exports, `generated_at` is the stored completion time. Purging a run does not delete files you previously downloaded.
 
 Run endpoints are documented at `/docs`. For supplied mode, send `supplied_data` inline or post the JSON payload to `/api/runs/{id}/supplied` once the run is `awaiting_data`. Keep the unauthenticated API bound to localhost; it is not intended for public deployment.
 

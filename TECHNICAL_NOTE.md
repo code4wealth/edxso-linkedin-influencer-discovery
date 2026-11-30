@@ -2,7 +2,7 @@
 
 ## 1. System Architecture
 
-The FastAPI and Typer interfaces share one orchestrator keyed by a SQLite run ID. Ingestion, analysis, and ranking commit together. On failure, data rolls back and the run keeps the failed stage and a safe error. API jobs and live progress are process-local, not a durable queue. `DataProvider` is the only post and comment input. One commenter row can have many links; each link preserves a comment excerpt and points to its post in the same run.
+The FastAPI and Typer interfaces share one orchestrator keyed by a SQLite run ID. Ingestion, analysis, and ranking commit together. On failure, data rolls back and the run keeps the failed stage and a safe error. API jobs and live progress are process-local, not a durable queue. `DataProvider` is the only post and comment input. CSV exports one row per comment link; JSON groups the same links under both commenters and posts. Scores, source labels, and traceability come from the persisted snapshot.
 
 ## 2. Data Retrieval and LinkedIn API Limitations
 
@@ -18,7 +18,7 @@ Adapters remove emails and phone numbers from headlines and comment text and cap
 
 ## 5. Limitations
 
-Coverage depends on the supplied export or vendor response. A reported count can surface missing comments but cannot recover them. Regex redaction is not anonymization. Missing profile URLs are flagged even when a vendor ID is available; name/headline matching can merge or split identities incorrectly. The scores are outreach relevance estimates, not verified roles or relationships. Vendor API and model tests are mocked. Exports and the results UI are future work.
+Coverage depends on the supplied export or vendor response. A reported count can surface missing comments but cannot recover them. Regex redaction is not anonymization. Missing profile URLs are flagged even when a vendor ID is available; name/headline matching can merge or split identities incorrectly. The scores are outreach relevance estimates, not verified roles or relationships. Vendor API and model tests are mocked. The results UI and final demo remain future work.
 
 ## 6. Local Setup
 

@@ -9,6 +9,7 @@ from app.config import get_settings
 from app.db.models import Commenter, Post, PostCommentLink, Run
 from app.db.runs import list_runs, purge_runs
 from app.db.session import get_session, get_session_factory
+from app.pipeline.export import ExportError, ExportFormat, RunNotFound, load_snapshot
 from app.pipeline.orchestrator import PipelineError, create_run, run_pipeline, transition_run
 from app.pipeline.runner import DEFAULT_PHRASE, SOURCE_BY_MODE, normalize_phrase
 from app.providers.base import DataProvider, ProviderDataError
@@ -155,10 +156,31 @@ def commenters(
     return [{**person, "posts": links[person["id"]]} for person in people]
 
 
+def _download(run_id: str, db: Session, format_: ExportFormat) -> Response:
+    try:
+        snapshot = load_snapshot(db, run_id)
+    except RunNotFound as error:
+        raise HTTPException(404, str(error)) from None
+    except ExportError as error:
+        raise HTTPException(409, str(error)) from None
+    return Response(
+        snapshot.render(format_),
+        media_type="text/csv" if format_ == "csv" else "application/json",
+        headers={
+            "Content-Disposition": f'attachment; filename="{snapshot.filename(format_)}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 @router.get("/runs/{run_id}/export.csv")
+def export_csv(run_id: str, db: Db) -> Response:
+    return _download(run_id, db, "csv")
+
+
 @router.get("/runs/{run_id}/export.json")
-def export_pending(run_id: str) -> Response:
-    raise HTTPException(501, "Export is not implemented yet.")
+def export_json(run_id: str, db: Db) -> Response:
+    return _download(run_id, db, "json")
 
 
 @router.delete("/runs/{run_id}", status_code=204)
