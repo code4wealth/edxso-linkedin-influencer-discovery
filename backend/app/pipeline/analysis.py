@@ -53,6 +53,9 @@ def analysis_inputs(
 
 
 def _persist(row: Commenter, result: CommenterAnalysis | None) -> None:
+    # A completed analysis invalidates downstream ranks, even when served from cache.
+    row.persona_fit = row.multi_school_reach = row.engagement_depth = row.total_score = None
+    row.rank = row.explanation = None
     row.needs_review = result is None
     row.role = result.role if result else None
     row.organization = result.organization if result else None
@@ -94,8 +97,10 @@ def analyze_run(session: Session, run_id: str, client: LlmClient | None = None) 
                     row.input_hash = content_hash(inputs[row.id].text())
                     _persist(row, results[row.id])
                     review_count += row.needs_review
-        run.stage = max(run.stage, 4)
-        run.stage_statuses = {**run.stage_statuses, "analysis": "completed"}
+        statuses = {**run.stage_statuses, "analysis": "completed"}
+        statuses.pop("ranking", None)
+        run.stage = 4
+        run.stage_statuses = statuses
         session.commit()
         return review_count
     except Exception:

@@ -47,7 +47,7 @@ class Run(Base):
     stage: Mapped[int] = mapped_column(default=1)
     stage_statuses: Mapped[dict[str, str]] = mapped_column(JSON, default=dict, server_default="{}")
     warnings_json: Mapped[list[str]] = mapped_column(JSON, default=list)
-    config_json: Mapped[dict[str, int | str | bool]] = mapped_column(JSON, default=dict)
+    config_json: Mapped[dict[str, int | float | str | bool]] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(default=utc_now)
     finished_at: Mapped[datetime | None]
 

@@ -2,10 +2,12 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import AliasChoices, Field, PositiveInt, SecretStr, field_validator
+from pydantic import AliasChoices, Field, PositiveInt, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_RANKING_SIM_LOW = 0.15
+DEFAULT_RANKING_SIM_HIGH = 0.65
 
 
 class Settings(BaseSettings):
@@ -37,11 +39,20 @@ class Settings(BaseSettings):
     embedding_api_key: SecretStr = SecretStr("")
     embedding_model: str = ""
     llm_batch_size: PositiveInt = 5
+    ranking_sim_low: float = Field(default=DEFAULT_RANKING_SIM_LOW, ge=-1, le=1)
+    ranking_sim_high: float = Field(default=DEFAULT_RANKING_SIM_HIGH, ge=-1, le=1)
+    explain_with_llm: bool = False
 
     @field_validator("database_path", "test_dataset_path", "supplied_file_path", mode="before")
     @classmethod
     def resolve_project_path(cls, path: Path | str | None) -> Path | None:
         return (PROJECT_ROOT / path).resolve() if path else None
+
+    @model_validator(mode="after")
+    def check_similarity_bounds(self) -> "Settings":
+        if self.ranking_sim_low >= self.ranking_sim_high:
+            raise ValueError("RANKING_SIM_LOW must be lower than RANKING_SIM_HIGH.")
+        return self
 
 
 @lru_cache

@@ -1,0 +1,25 @@
+# Technical Note
+
+## 1. System Architecture
+
+The Python pipeline runs ingestion, analysis, and ranking as separate stages keyed by a SQLite run ID. `DataProvider` is the only post and comment input. One commenter row can have many links; each link preserves a comment excerpt and points to its post in the same run. The FastAPI scaffold currently exposes a health check only.
+
+## 2. Data Retrieval and LinkedIn API Limitations
+
+The tool does not scrape, sign in to, or call LinkedIn. Use lawfully supplied JSON/CSV exports (`SUPPLIED`) or an authorized, licensed vendor (`API`). The development dataset is fictional and always labeled `LABELED_TEST_DATASET`. `phrase_match` uses `exact|variant|none` rather than the PRD's `semantic` label: the adapters recognize case and hyphen variants, and discovery excludes unmatched posts. Runs warn when fewer posts are available or retrieved comment counts fall below reported counts.
+
+## 3. AI/ML Ranking Method
+
+Embeddings use sanitized headlines and comment excerpts. The maximum cosine against eight persona anchors and a school-ecosystem anchor is combined with Pydantic-validated classification and evidence. Invalid classification is retried once, then falls back to a `needs_review` score. The [ranking spec](docs/specs/ranking.md) defines the deterministic 50/30/20 points for persona fit, multi-school reach, and engagement. Explanations cite stored text; the optional model can select an existing citation but cannot add facts.
+
+## 4. Privacy and Data Protection
+
+Adapters remove emails and phone numbers from headlines and comment text and cap stored excerpts at 280 characters. Model inputs omit display names and profile links as fields. The run-scoped cache stores validated results and embeddings, not request or response bodies. Deleting a run cascades to its data and cache. The retention setting exists, but automatic expiry and the purge command are not yet implemented. Keep credentials in the ignored `.env` and use endpoints authorized to process the input.
+
+## 5. Limitations
+
+Coverage depends on the supplied export or vendor response. A reported count can surface missing comments but cannot recover them. Regex redaction is not anonymization. Missing profile URLs are flagged even when a vendor ID is available; name/headline matching can merge or split identities incorrectly. The scores are outreach relevance estimates, not verified roles or relationships. Vendor API and model tests are mocked; CLI orchestration, exports, and the results UI are future work.
+
+## 6. Local Setup
+
+From `backend/`, use Python 3.12+ in a virtual environment, then run `python -m pip install -e ".[dev]"`, `python -m alembic upgrade head`, and `python -m pytest -q`. Tests require no network or keys. To run with model endpoints, copy `.env.example` to the repository root as `.env`, configure the model and embedding settings, then call `run_stages_1_to_3`, `analyze_run`, and `rank_run` with the same session and run ID. See the [README](README.md) for provider settings.

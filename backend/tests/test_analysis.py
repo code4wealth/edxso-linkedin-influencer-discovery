@@ -10,6 +10,7 @@ from app.db.models import Commenter, LlmCacheEntry, Run
 from app.llm.client import LlmClient, LlmClientError
 from app.llm.prompts import ANCHORS, AnalysisInput, classification_prompt
 from app.pipeline.analysis import analyze_run
+from app.pipeline.ranking import rank_run
 from app.pipeline.runner import run_stages_1_to_3
 from app.providers.test_provider import TestProvider
 
@@ -22,6 +23,7 @@ class FakeModel:
         self.embedding_batches = 0
         self.saw_injection = False
         self.malformed = False
+        self.neutral_classification = False
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         data = json.loads(request.content)
@@ -47,7 +49,7 @@ class FakeModel:
         rows = []
         for item in items:
             headline = item["headline"]
-            match = "first 100 families" in headline
+            match = "first 100 families" in headline and not self.neutral_classification
             evidence = [{"field": "headline", "quote": headline.upper()}] if headline else []
             evidence.append({"field": "comment", "quote": "unsupported fixture fact"})
             rows.append(
@@ -84,6 +86,7 @@ def model_run(db: Session) -> tuple[str, LlmClient, FakeModel]:
         embedding_api_key="fixture",
         embedding_model="embedding-fixture",
         llm_batch_size=5,
+        explain_with_llm=False,
     )
     return (
         run_id,
@@ -148,9 +151,35 @@ def test_network_retry_backoff_and_call_cap(
 ) -> None:
     run_id, client, _ = model_run
     waits: list[float] = []
-    client.transport = httpx.MockTransport(lambda request: httpx.Response(503))
+
+    def unreliable(request: httpx.Request) -> httpx.Response:
+        if not waits:
+            raise httpx.ConnectTimeout("Fixture timeout", request=request)
+        return httpx.Response(503)
+
+    client.transport = httpx.MockTransport(unreliable)
     client.wait = waits.append
     client.max_calls = 2
     with pytest.raises(LlmClientError, match="budget exhausted"):
         analyze_run(db, run_id, client)
     assert waits == [0.25, 0.5] and client.call_count == 2
+
+
+def test_semantic_only_advisor_outranks_keyword_stuffing(
+    db: Session, model_run: tuple[str, LlmClient, FakeModel]
+) -> None:
+    run_id, client, fake = model_run
+    fake.neutral_classification = True
+    assert analyze_run(db, run_id, client) == 0
+    people = {row.display_name: row for row in rank_run(db, run_id, client=client)}
+    advisor, vendor = people["Test Persona 009"], people["Test Persona 013"]
+    assert "school" not in advisor.headline.casefold() and "school school" in vendor.headline
+    assert advisor.llm_persona_score == vendor.llm_persona_score == 0
+    assert advisor.engagement_depth == vendor.engagement_depth
+    assert advisor.multi_school_reach == vendor.multi_school_reach == 0
+    assert advisor.total_score > vendor.total_score and advisor.rank < vendor.rank
+    assert advisor.best_anchor == "consultant_advisor"
+    assert client.call_count == 13
+
+    assert analyze_run(db, run_id, client) == 0 and client.call_count == 13
+    assert db.get(Run, run_id).stage == 4 and advisor.rank is None

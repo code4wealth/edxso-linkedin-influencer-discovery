@@ -11,9 +11,15 @@ from sqlalchemy.orm import Session
 from app.config import Settings, get_settings
 from app.db.models import LlmCacheEntry
 from app.http_policy import service_endpoint, service_url
-from app.llm.prompts import SYSTEM_PROMPT, AnalysisInput, classification_prompt
+from app.llm.prompts import (
+    EXPLANATION_SYSTEM_PROMPT,
+    SYSTEM_PROMPT,
+    AnalysisInput,
+    classification_prompt,
+    explanation_prompt,
+)
 from app.providers.base import sanitize_comment_fields
-from app.schemas.analysis import BatchClassification, CommenterAnalysis
+from app.schemas.analysis import BatchClassification, CommenterAnalysis, Evidence
 
 type Service = Literal["llm", "embedding"]
 type CacheValue = str | list[float] | dict[str, object]
@@ -251,6 +257,39 @@ class LlmClient:
                 self._store(key, grounded.model_dump(mode="json"))
                 parsed[key] = grounded
         return {identifier: parsed[key] for identifier, key in keys.items()}
+
+    def select_evidence(
+        self, candidates: list[Evidence], *, persona: str, component: str
+    ) -> Evidence | None:
+        """A model can choose a verified quote, but cannot add any text to the explanation."""
+        prompt = explanation_prompt(candidates, persona, component)
+        key = self._key("llm", "explanation-v1", EXPLANATION_SYSTEM_PROMPT, prompt)
+
+        def accept(proposed: Evidence) -> Evidence:
+            for candidate in candidates:
+                if (
+                    proposed.field == candidate.field
+                    and proposed.quote.casefold() == candidate.quote.casefold()
+                ):
+                    return candidate
+            raise InvalidModelOutput("Explanation selected unsupported evidence.")
+
+        cached = self._cached(key)
+        if cached == _NEEDS_REVIEW:
+            return None
+        if cached is not None:
+            return accept(Evidence.model_validate(cached))
+        try:
+            chosen = self.structured_chat(
+                EXPLANATION_SYSTEM_PROMPT,
+                prompt,
+                lambda text: accept(Evidence.model_validate_json(text)),
+            )
+        except InvalidModelOutput:
+            self._store(key, _NEEDS_REVIEW)
+            return None
+        self._store(key, chosen.model_dump(mode="json"))
+        return chosen
 
     def embed(self, texts: Sequence[str]) -> list[list[float]]:
         keys = [self._key("embedding", "embedding-v1", text) for text in texts]
