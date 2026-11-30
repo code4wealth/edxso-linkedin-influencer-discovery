@@ -56,6 +56,8 @@ def test_api_explicit_paths_and_waiting_upload() -> None:
         assert post["comments_retrieved"] == 1 and post["expected_comment_count"] is None
         ranked = client.get(f"{path}/commenters?min_score=0&persona=other&limit=1").json()
         assert len(ranked) == 1 and ranked[0]["posts"][0]["url"] == post["url"]
+        comment = ranked[0]["posts"][0]["comments"][0]
+        assert comment["link_id"] and comment["comment_excerpt"] == "I ran campus operations"
         assert client.get(f"{path}/commenters?limit=0").status_code == 422
         inline = client.post(
             "/api/runs", json={"mode": "supplied", "supplied_data": supplied_data()}

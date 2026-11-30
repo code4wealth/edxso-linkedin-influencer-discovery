@@ -16,7 +16,7 @@ from app.providers.base import DataProvider, ProviderDataError
 from app.providers.registry import get_provider
 from app.providers.supplied_provider import SuppliedProvider
 from app.schemas.analysis import PersonaLabel
-from app.schemas.results import commenter_view, post_view, run_view
+from app.schemas.results import commenter_view, iso_utc, post_view, run_view
 
 router = APIRouter(prefix="/api")
 type Mode = Literal["test", "api", "supplied"]
@@ -142,18 +142,29 @@ def commenters(
         stmt = stmt.where(Commenter.persona_label == persona)
     people = [commenter_view(row) for row in db.scalars(stmt.order_by(Commenter.rank).limit(limit))]
     by_id = {person["id"]: person for person in people}
-    links: dict[object, list[dict[str, object]]] = {key: [] for key in by_id}
+    links: dict[object, dict[str, dict[str, object]]] = {key: {} for key in by_id}
+    excerpts: dict[tuple[str, str], list[dict[str, object]]] = {}
     if by_id:
         records = db.execute(
-            select(PostCommentLink.commenter_id, Post)
+            select(PostCommentLink, Post)
             .join(Post, Post.id == PostCommentLink.post_id)
             .where(PostCommentLink.run_id == run_id, PostCommentLink.commenter_id.in_(by_id))
-            .distinct()
-            .order_by(Post.posted_at.desc(), Post.url)
+            .order_by(
+                Post.posted_at.desc(), Post.url, PostCommentLink.commented_at, PostCommentLink.id
+            )
         )
-        for commenter_id, post in records:
-            links[commenter_id].append(post_view(post))
-    return [{**person, "posts": links[person["id"]]} for person in people]
+        for link, post in records:
+            comments = excerpts.setdefault((link.commenter_id, post.id), [])
+            if not comments:
+                links[link.commenter_id][post.id] = {**post_view(post), "comments": comments}
+            comments.append(
+                {
+                    "link_id": link.id,
+                    "comment_excerpt": link.comment_excerpt,
+                    "commented_at": iso_utc(link.commented_at),
+                }
+            )
+    return [{**person, "posts": list(links[person["id"]].values())} for person in people]
 
 
 def _download(run_id: str, db: Session, format_: ExportFormat) -> Response:
