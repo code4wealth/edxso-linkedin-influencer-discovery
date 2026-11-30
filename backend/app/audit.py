@@ -16,44 +16,128 @@ from app.config import PROJECT_ROOT, get_settings
 from app.db.models import LABELED_TEST_DATASET, Commenter, LlmCacheEntry, Post, PostCommentLink, Run
 from app.providers.base import contains_contacts
 
-_BLOCKED = {"playwright", "selenium", "puppeteer", "scrapy", "linkedin_api", "pyppeteer"}
+_BLOCKED = {
+    "playwright",
+    "selenium",
+    "puppeteer",
+    "scrapy",
+    "linkedin_api",
+    "pyppeteer",
+    "bs4",
+    "beautifulsoup",
+    "beautifulsoup4",
+    "mechanize",
+    "undetected",
+    "undetected_chromedriver",
+}
 _DIRECT_URL = re.compile(r"https?://(?:[\w-]+\.)*(?:linkedin\.com|licdn\.com)\.?(?![\w.-])", re.I)
+_EVASION = re.compile(
+    r"\b(?:captcha|proxy[ _-]+rotation|user[ _-]+agent[ _-]+spoof\w*|"
+    r"evasion[ _-]+(?:sleep|jitter))\b",
+    re.I,
+)
+_COOKIE = {"cookie", "cookies", "set-cookie", "cookiejar", "li_at", "jsessionid"}
+_HTTP = {"httpx", "requests", "urllib.request", "urllib3", "aiohttp", "http.client", "socket"}
+_APPROVED = {
+    "backend/app/providers/api_provider.py",
+    "backend/app/llm/client.py",
+    "backend/app/http_policy.py",
+}
 
 
 @dataclass(frozen=True, slots=True)
 class Check:
     name: str
     passed: bool
+    location: str = "backend/app/audit.py:1"
+    warning: bool = False
 
 
-def source_is_compliant(root: Path) -> bool:
+def source_findings(root: Path) -> list[Check]:
+    findings: list[Check] = []
     try:
         backend = root / "backend"
-        manifest = tomllib.loads((backend / "pyproject.toml").read_text(encoding="utf-8"))
+        manifest_text = (backend / "pyproject.toml").read_text(encoding="utf-8")
+        manifest = tomllib.loads(manifest_text)
         project = manifest["project"]
         deps = [
             *project["dependencies"],
             *(d for g in project.get("optional-dependencies", {}).values() for d in g),
         ]
-        if any(
-            re.split(r"[^\w-]", dep.lower(), maxsplit=1)[0].replace("-", "_") in _BLOCKED
-            for dep in deps
-        ):
-            return False
+        for dep in deps:
+            if re.split(r"[^\w-]", dep.lower(), maxsplit=1)[0].replace("-", "_") in _BLOCKED:
+                line = next(
+                    (i for i, text in enumerate(manifest_text.splitlines(), 1) if dep in text), 1
+                )
+                findings.append(
+                    Check("Prohibited scraping dependency", False, f"backend/pyproject.toml:{line}")
+                )
         for folder in ("app", "cli"):
             for file in (backend / folder).rglob("*.py"):
+                relative = file.relative_to(root).as_posix()
                 tree = ast.parse(file.read_text(encoding="utf-8"))
                 for node in ast.walk(tree):
+                    line = getattr(node, "lineno", 1)
+                    loc = f"{relative}:{line}"
+                    modules = []
                     match node:
                         case ast.Import(names=names):
-                            if any(alias.name.split(".")[0] in _BLOCKED for alias in names):
-                                return False
-                        case ast.ImportFrom(module=module) if module:
-                            if module.split(".")[0] in _BLOCKED:
-                                return False
+                            modules = [alias.name for alias in names]
+                        case ast.ImportFrom(module=module, names=names) if module:
+                            modules = [module, *(f"{module}.{alias.name}" for alias in names)]
                         case ast.Constant(value=str() as value):
                             if _DIRECT_URL.search(value):
-                                return False
+                                findings.append(
+                                    Check("Direct LinkedIn/CDN URL in runtime code", False, loc)
+                                )
+                            if relative != "backend/app/audit.py" and (
+                                value.casefold() in _COOKIE or _EVASION.search(value)
+                            ):
+                                findings.append(
+                                    Check(
+                                        "Cookie/evasion indicator; inspect runtime use",
+                                        True,
+                                        loc,
+                                        warning=True,
+                                    )
+                                )
+                        case ast.Attribute(attr=attr) | ast.keyword(arg=attr) if (
+                            attr and attr.casefold() in _COOKIE
+                        ):
+                            findings.append(Check("Cookie handling in runtime code", False, loc))
+                        case ast.Dict(keys=keys) if any(
+                            isinstance(key, ast.Constant)
+                            and isinstance(key.value, str)
+                            and key.value.casefold() in _COOKIE
+                            for key in keys
+                        ):
+                            findings.append(Check("Cookie handling in runtime code", False, loc))
+                    if any(module.split(".")[0] in _BLOCKED for module in modules):
+                        findings.append(Check("Prohibited scraping import", False, loc))
+                    if relative not in _APPROVED and any(
+                        module in _HTTP or any(module.startswith(lib + ".") for lib in _HTTP)
+                        for module in modules
+                    ):
+                        findings.append(
+                            Check("Network client outside approved adapters", False, loc)
+                        )
+        for file in (root / "frontend" / "app").rglob("*"):
+            if file.suffix not in {".js", ".jsx", ".ts", ".tsx"}:
+                continue
+            for line, value in enumerate(file.read_text(encoding="utf-8").splitlines(), 1):
+                loc = f"{file.relative_to(root).as_posix()}:{line}"
+                if _DIRECT_URL.search(value) and re.search(
+                    r"\b(?:fetch|axios|XMLHttpRequest)\b", value
+                ):
+                    findings.append(Check("Direct LinkedIn/CDN network call", False, loc))
+                if _EVASION.search(value) or re.search(
+                    r"\b(?:li_at|JSESSIONID|document\.cookie)\b", value, re.I
+                ):
+                    findings.append(
+                        Check(
+                            "Cookie/evasion indicator; inspect runtime use", True, loc, warning=True
+                        )
+                    )
         for base in (
             get_settings().data_provider_base_url,
             get_settings().llm_base_url,
@@ -64,10 +148,16 @@ def source_is_compliant(root: Path) -> bool:
                 host == domain or host.endswith("." + domain)
                 for domain in ("linkedin.com", "licdn.com")
             ):
-                return False
+                findings.append(
+                    Check("Prohibited configured service host", False, "backend/app/config.py:29")
+                )
     except (OSError, ValueError, SyntaxError, KeyError):
-        return False
-    return True
+        findings.append(Check("Cannot inspect runtime sources", False, "backend/pyproject.toml:1"))
+    return sorted(set(findings), key=lambda item: (item.location, item.name))
+
+
+def source_is_compliant(root: Path) -> bool:
+    return all(item.passed for item in source_findings(root))
 
 
 def dataset_is_labeled(path: Path) -> bool:
@@ -102,6 +192,37 @@ def env_is_untracked(root: Path) -> bool:
         )
     except (OSError, subprocess.SubprocessError):
         return False
+
+
+def env_findings(root: Path) -> list[Check]:
+    try:
+        ignored = (
+            subprocess.run(
+                ["git", "check-ignore", "-q", "--", ".env"],
+                cwd=root,
+                capture_output=True,
+                timeout=5,
+            ).returncode
+            == 0
+        )
+        path = root / ".env.example"
+        findings = [Check("Runtime .env ignored", ignored, ".gitignore:1")]
+        for line, source in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            name, _, value = source.partition("=")
+            if name.strip() not in {"DATA_PROVIDER_API_KEY", "EMBEDDING_API_KEY", "LLM_API_KEY"}:
+                continue
+            placeholder = value.strip().strip("\"'").casefold()
+            if placeholder and not re.fullmatch(
+                r"(?:your_[a-z0-9_]+|placeholder|changeme)", placeholder
+            ):
+                findings.append(
+                    Check(
+                        "Non-placeholder API credential in example", False, f".env.example:{line}"
+                    )
+                )
+        return findings
+    except (OSError, subprocess.SubprocessError):
+        return [Check("Unable to inspect environment template", False, ".env.example:1")]
 
 
 def _strings(value: object) -> Iterator[str]:
@@ -184,13 +305,21 @@ def _contiguous(session: Session) -> bool:
 
 
 def audit_checks(session: Session, root: Path = PROJECT_ROOT) -> list[Check]:
+    findings = source_findings(root)
     checks = [
-        Check("No scraping libraries or direct LinkedIn endpoints", source_is_compliant(root)),
+        Check(
+            "No scraping libraries, LinkedIn endpoints or adapter bypass",
+            all(f.passed for f in findings),
+            "backend/app/http_policy.py:4",
+        ),
         Check(
             "Synthetic dataset uses example.invalid and is labeled",
             dataset_is_labeled(get_settings().test_dataset_path),
+            "backend/app/providers/test_provider.py:25",
         ),
-        Check(".env not tracked", env_is_untracked(root)),
+        Check(".env not tracked", env_is_untracked(root), ".gitignore:1"),
+        *findings,
+        *env_findings(root),
     ]
     try:
         orphan = session.scalar(
@@ -209,9 +338,16 @@ def audit_checks(session: Session, root: Path = PROJECT_ROOT) -> list[Check]:
                     "No orphan commenters or links",
                     orphan is None
                     and session.execute(text("PRAGMA foreign_key_check")).first() is None,
+                    "backend/app/db/models.py:126",
                 ),
-                Check("Ranks contiguous", _contiguous(session)),
-                Check("No emails or phones in stored text", not database_has_contacts(session)),
+                Check(
+                    "Ranks contiguous", _contiguous(session), "backend/app/pipeline/ranking.py:201"
+                ),
+                Check(
+                    "No emails or phones in stored text",
+                    not database_has_contacts(session),
+                    "backend/app/providers/base.py:24",
+                ),
                 Check(
                     "Every run has the correct data source",
                     not any(
@@ -221,6 +357,7 @@ def audit_checks(session: Session, root: Path = PROJECT_ROOT) -> list[Check]:
                         )
                         for mode, source in session.execute(select(Run.mode, Run.data_source))
                     ),
+                    "backend/app/db/models.py:31",
                 ),
             ]
         )

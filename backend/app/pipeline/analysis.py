@@ -64,7 +64,7 @@ def _persist(row: Commenter, result: CommenterAnalysis | None) -> None:
     row.location = result.location if result else None
     row.persona_label = result.persona_label if result else "other"
     row.llm_persona_score = result.llm_persona_score if result else None
-    row.role_confidence = result.role_confidence if result else None
+    row.role_confidence = result.role_confidence if result else 0.0
     row.multi_school_level = result.multi_school_level if result else None
     row.comment_substance = result.comment_substance if result else None
     row.signals_json = (
@@ -94,7 +94,7 @@ def analyze_run(
                 key: profile for key, item in inputs.items() if (profile := item.embedding_text())
             }
             matches = match_anchors(client, profiles)
-            for chunk in batched(people, client.settings.llm_batch_size):
+            for chunk in batched(people, min(5, client.settings.llm_batch_size)):
                 results = client.classify({row.id: inputs[row.id] for row in chunk})
                 for row in chunk:
                     row.best_anchor, row.embedding_similarity = matches.get(row.id, (None, 0.0))
@@ -109,7 +109,8 @@ def analyze_run(
         if review_count:
             warnings.append(
                 f"{REVIEW_WARNING_PREFIX}{review_count} commenter(s); "
-                "chat did not return a usable classification. Used embeddings for persona fit."
+                "chat did not return a usable classification. "
+                "Used only the embedding share of persona fit."
             )
         run.warnings_json = warnings
         if commit:

@@ -29,15 +29,17 @@ def test_formula_and_calibration() -> None:
         distinct_posts=3,
         post_count=5,
         comment_substance=0.25,
+        low=0.15,
+        high=0.65,
     )
     assert (score.persona_fit, score.multi_school_reach, score.engagement_depth) == pytest.approx(
         (25.5, 22.5, 8.0)
     )
     assert score.total == 56.0
     assert score.strongest() == ("persona fit", pytest.approx(25.5))
-    assert [normalize_similarity(value) for value in (-1, 0.15, 0.4, 0.65, 1)] == pytest.approx(
-        [0, 0, 0.5, 1, 1]
-    )
+    assert [
+        normalize_similarity(value, 0.15, 0.65) for value in (-1, 0.15, 0.4, 0.65, 1)
+    ] == pytest.approx([0, 0, 0.5, 1, 1])
     with pytest.raises(ValueError, match="RANKING_SIM_LOW"):
         normalize_similarity(0.5, 0.6, 0.2)
 
@@ -52,9 +54,18 @@ def test_review_ignores_classification_and_single_post_has_no_repeat_bonus() -> 
         post_count=1,
         comment_substance=0.25,
         needs_review=True,
+        low=0.15,
+        high=0.65,
     )
-    assert score.persona_fit == 25 and score.multi_school_reach == 0
-    assert score.engagement_depth == 2 and score.total == 27
+    assert score.persona_fit == 10 and score.multi_school_reach == 0
+    assert score.engagement_depth == 2 and score.total == 12
+
+
+def test_measured_fixture_cosine_ranges() -> None:
+    irrelevant = (0.66156, 0.56535, 0.60455, 0.61006, 0.70669)
+    strong = (0.73306, 0.76538, 0.74751, 0.75517, 0.79349, 0.74364, 0.79879, 0.82201, 0.78365)
+    assert all(0 <= normalize_similarity(value) <= 0.3 for value in irrelevant)
+    assert all(0.8 <= normalize_similarity(value) <= 1 for value in strong)
 
 
 @pytest.mark.parametrize(("level", "points"), [(0, 0), (1, 12), (2, 22.5), (3, 30)])
@@ -168,16 +179,20 @@ def test_explanations_filter_unsupported_evidence_and_facts(
     }
     beta.organization = "Invented Network"
     beta.needs_review = True
-    beta.embedding_similarity = 0.65
+    beta.embedding_similarity = 1.0
     rank_run(db, run_id, settings=Settings(_env_file=None, explain_with_llm=False))
     assert f"comment evidence: “{SAMPLE_EXCERPT}”" in alpha.explanation
     assert f"headline evidence: “{SAMPLE_HEADLINE}”" not in alpha.explanation
     assert PHRASE not in alpha.explanation
     assert "school director owner" in alpha.explanation and "persona fit" in alpha.explanation
-    assert "role: “Campus Director”" in alpha.explanation and "Fixture Network" in alpha.explanation
-    assert beta.persona_fit == 50 and beta.multi_school_reach == 0
+    assert "role: “Campus Director”" not in alpha.explanation
+    assert "Fixture Network" not in alpha.explanation
+    assert beta.persona_fit == 20 and beta.multi_school_reach == 0
     assert "needs review" in beta.explanation and "comment evidence" in beta.explanation
     assert "Invented Network" not in beta.explanation
+    alpha.evidence_json = {"evidence": [{"field": "headline", "quote": SAMPLE_HEADLINE}]}
+    rank_run(db, run_id, settings=Settings(_env_file=None, explain_with_llm=False))
+    assert "role: “Campus Director”" in alpha.explanation and "Fixture Network" in alpha.explanation
 
 
 @pytest.mark.parametrize("invented", [False, True])

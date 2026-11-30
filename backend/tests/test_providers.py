@@ -46,6 +46,7 @@ def test_discovery_returns_five_recent_labeled_posts() -> None:
     assert provider.is_configured()
     posts, result = provider.discover_posts(PHRASE)
     assert result.data_source == TEST_SOURCE
+    assert {post.data_source for post in posts} == {TEST_SOURCE}
     assert [post.provider_ref for post in posts] == [f"test-post-{n}" for n in (2, 4, 5, 3, 1)]
     assert Counter(post.phrase_match for post in posts) == {"exact": 4, "variant": 1}
     assert len(result.warnings) == 1 and "phrase_match=variant" in result.warnings[0]
@@ -69,6 +70,7 @@ def test_fetch_comments_preserves_links_and_case_data_safely() -> None:
     comments, result = provider.fetch_comments(posts)
     assert result.data_source == TEST_SOURCE
     assert len(comments) == 76
+    assert {comment.data_source for comment in comments} == {TEST_SOURCE}
     counts = Counter(comment.post_url for comment in comments)
     assert set(counts) == {post.url for post in posts}
     incomplete = [post for post in posts if post.expected_comment_count != counts[post.url]]

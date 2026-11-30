@@ -116,7 +116,9 @@ class TestProvider(DataProvider):
             match = match_phrase(phrase.strip(), post.snippet)
             if match != "exact":
                 result.warnings.append(f"{post.url}: phrase_match={match} (no exact match).")
-            matches.append(post.model_copy(update={"phrase_match": match}))
+            matches.append(
+                post.model_copy(update={"phrase_match": match, "data_source": dataset.data_source})
+            )
         return matches, result
 
     def fetch_comments(
@@ -129,7 +131,11 @@ class TestProvider(DataProvider):
         if any(url not in known for url in selected):
             raise ProviderDataError("Requested post URL is not in the test dataset.")
 
-        comments = [comment for comment in dataset.comments if comment.post_url in selected]
+        comments = [
+            comment.model_copy(update={"data_source": dataset.data_source})
+            for comment in dataset.comments
+            if comment.post_url in selected
+        ]
         retrieved = Counter(comment.post_url for comment in comments)
         for url in selected:
             expected = known[url].expected_comment_count

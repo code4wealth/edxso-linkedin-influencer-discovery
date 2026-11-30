@@ -42,6 +42,7 @@ class PipelineResult:
     ingestion: RunSummary
     needs_review: int
     model_calls: int
+    token_usage: dict[str, int]
 
 
 def progress_for(run: Run) -> tuple[int, dict[str, str]]:
@@ -122,6 +123,7 @@ def run_pipeline(
         with _lock:
             _progress[run_id] = (stage, statuses.copy())
 
+    client = None
     try:
         run = session.get(Run, run_id)
         assert run is not None  # Active runs cannot be purged.
@@ -136,6 +138,7 @@ def run_pipeline(
         client = (client_factory or model_client)(session, run_id)
         if run.mode == "test":
             client.deadline = monotonic() + 110
+            client.max_calls = min(client.max_calls or 59, 59)
         reviews = analyze_run(session, run_id, client, commit=False)
         progress(5, {"analysis": "completed", "ranking": "running"})
         rank_run(session, run_id, client=client, commit=False)
@@ -143,6 +146,7 @@ def run_pipeline(
             raise PipelineError("Run contains contact details outside the permitted fields.")
         statuses["ranking"] = "completed"
         run.stage_statuses = statuses.copy()
+        run.config_json = {**run.config_json, "token_usage": client.token_usage.copy()}
         run.finished_at = utc_now()
         session.commit()
         _log.info(
@@ -151,7 +155,7 @@ def run_pipeline(
             summary.counts.posts,
             summary.counts.commenters,
         )
-        return PipelineResult(summary, reviews, client.call_count)
+        return PipelineResult(summary, reviews, client.call_count, client.token_usage.copy())
     except Exception as error:
         session.rollback()
         if isinstance(error, PipelineError):
@@ -174,5 +178,14 @@ def run_pipeline(
         _log.warning("run_id=%s failed_stage=%d", run_id, stage)
         raise PipelineError(message) from None
     finally:
+        if client is not None:
+            _log.info(
+                "run_id=%s model_calls=%d prompt_tokens=%d completion_tokens=%d total_tokens=%d",
+                run_id,
+                client.call_count,
+                client.token_usage["prompt_tokens"],
+                client.token_usage["completion_tokens"],
+                client.token_usage["total_tokens"],
+            )
         with _lock:
             _progress.pop(run_id, None)

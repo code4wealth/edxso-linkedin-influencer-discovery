@@ -1,6 +1,6 @@
 from collections import Counter
 from dataclasses import dataclass
-from hashlib import sha256
+from hashlib import sha1, sha256
 
 from sqlalchemy import exists, select
 from sqlalchemy.orm import Session
@@ -32,9 +32,12 @@ def _persist_commenters(
     commenters: dict[str, Commenter] = {}
     for key, group in groups.items():
         row = existing.pop(key, None)
+        if row is None and group.identity.legacy_key is not None:
+            row = existing.pop(group.identity.legacy_key, None)
         if row is None:
             row = Commenter(run_id=run.id, identity_key=key)
             session.add(row)
+        row.identity_key = key
         row.display_name = group.display_name
         row.headline = group.headline
         row.profile_url = group.identity.profile_url
@@ -49,28 +52,28 @@ def _persist_commenters(
 
 
 def _persist_links(
-    session: Session, run_id: str, desired: dict[tuple[str, str, str], CommentRecord]
+    session: Session,
+    run_id: str,
+    desired: dict[tuple[str, str, str], tuple[CommentRecord, str]],
 ) -> None:
-    existing: dict[tuple[str, str, str], PostCommentLink] = {}
     rows = (
         select(PostCommentLink).where(PostCommentLink.run_id == run_id).order_by(PostCommentLink.id)
     )
-    for row in session.scalars(rows):
-        key = row.commenter_id, row.post_id, row.comment_hash
-        if key not in desired:
-            session.delete(row)
-        else:
-            existing[key] = row
-    session.flush()
-
-    for (commenter_id, post_id, digest), comment in desired.items():
-        row = existing.get((commenter_id, post_id, digest))
+    existing = {
+        (row.commenter_id, row.post_id, row.comment_hash): row for row in session.scalars(rows)
+    }
+    for (commenter_id, post_id, digest), (comment, legacy_digest) in desired.items():
+        row = existing.pop((commenter_id, post_id, digest), None)
+        if row is None:
+            row = existing.pop((commenter_id, post_id, legacy_digest), None)
         if row is None:
             row = PostCommentLink(run_id=run_id, commenter_id=commenter_id, post_id=post_id)
             session.add(row)
         row.comment_excerpt = comment.comment_text
         row.commented_at = utc_timestamp(comment.commented_at)
         row.comment_hash = digest
+    for row in existing.values():
+        session.delete(row)
     session.flush()
 
 
@@ -124,7 +127,7 @@ def extract_comments(
 
     groups = group_commenters(comments)
     commenters = _persist_commenters(session, run, groups)
-    links: dict[tuple[str, str, str], CommentRecord] = {}
+    links: dict[tuple[str, str, str], tuple[CommentRecord, str]] = {}
     occurrences: Counter[tuple[str, str, str]] = Counter()
     for key, group in groups.items():
         for comment in group.comments:
@@ -133,9 +136,12 @@ def extract_comments(
             occurrence_key = (*pair, excerpt)
             index = occurrences[occurrence_key]
             occurrences[occurrence_key] += 1
-            # Preserve legacy hashes for first occurrences; keep even identical repeated rows.
+            # The occurrence suffix keeps identical repeated raw comment rows traceable.
             material = f"{excerpt}\0{index}" if index else excerpt
-            links[(*pair, sha256(material.encode()).hexdigest())] = comment
+            digest = sha1(
+                f"{pair[1]}\0{key}\0{material}".encode(), usedforsecurity=False
+            ).hexdigest()
+            links[(*pair, digest)] = (comment, sha256(material.encode()).hexdigest())
     _persist_links(session, run.id, links)
     _ensure_no_orphans(session, run.id)
     return ExtractionSummary(

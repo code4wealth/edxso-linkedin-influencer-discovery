@@ -29,6 +29,7 @@ class PostRecord(BaseModel):
     provider_ref: str | None = None
     expected_comment_count: NonNegativeInt | None = None
     phrase_match: PhraseMatch = "exact"
+    data_source: DataSource | None = None
 
     @field_validator("snippet")
     @classmethod
@@ -46,6 +47,7 @@ class CommentRecord(BaseModel):
     headline: str | None = None
     comment_text: str
     commented_at: datetime | None = None
+    data_source: DataSource | None = None
 
     @field_validator("commenter_profile_url", "commenter_provider_id")
     @classmethod

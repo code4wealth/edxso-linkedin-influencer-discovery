@@ -2,6 +2,7 @@ import json
 from collections import Counter
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from hashlib import sha1, sha256
 from urllib.parse import urlsplit
 
 import pytest
@@ -247,6 +248,29 @@ def test_rerun_does_not_change_counts_or_ids(db: Session) -> None:
     assert second == first
     assert _snapshot(db) == before
     assert db.scalars(select(Run.id)).all() == [first.run_id]
+
+
+def test_upgrade_legacy_identity_and_comment_hash_preserves_ids(db: Session) -> None:
+    provider = TestProvider(DATASET_PATH)
+    run_id = run_stages_1_to_3(db, provider=provider).run_id
+    person = db.scalars(select(Commenter).where(Commenter.weak_identity)).one()
+    posts, _ = provider.discover_posts(DEFAULT_PHRASE)
+    comments, _ = provider.fetch_comments(posts)
+    identity = identity_for(next(comment for comment in comments if comment.weak_identity))
+    assert person.identity_key == identity.key and len(identity.key.rsplit(":", 1)[1]) == 40
+    link = db.scalars(
+        select(PostCommentLink).where(PostCommentLink.commenter_id == person.id)
+    ).one()
+    material = f"{link.post_id}\0{identity.key}\0{link.comment_excerpt}"
+    digest = sha1(material.encode(), usedforsecurity=False).hexdigest()
+    assert link.comment_hash == digest
+    person.identity_key = identity.legacy_key
+    link.comment_hash = sha256(link.comment_excerpt.encode()).hexdigest()
+    db.commit()
+    ids = _snapshot(db)
+    run_stages_1_to_3(db, provider=provider, run_id=run_id)
+    assert _snapshot(db) == ids
+    assert person.identity_key == identity.key and link.comment_hash == digest
 
 
 @pytest.mark.parametrize("rerun", [False, True])

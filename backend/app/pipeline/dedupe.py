@@ -1,6 +1,7 @@
 import json
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from hashlib import sha1
 from urllib.parse import urlsplit, urlunsplit
 
 from app.schemas.provider import CommentRecord
@@ -26,6 +27,7 @@ class Identity:
     key: str
     profile_url: str | None = None
     weak: bool = False
+    legacy_key: str | None = None
 
 
 def identity_for(comment: CommentRecord) -> Identity:
@@ -41,7 +43,12 @@ def identity_for(comment: CommentRecord) -> Identity:
 
     name = " ".join(comment.commenter_name.casefold().split())
     headline = " ".join((comment.headline or "").casefold().split())
-    return Identity(f"name_headline:{json.dumps([name, headline], ensure_ascii=False)}", weak=True)
+    material = json.dumps([name, headline], ensure_ascii=False)
+    return Identity(
+        f"name_headline:{sha1(material.encode(), usedforsecurity=False).hexdigest()}",
+        weak=True,
+        legacy_key=f"name_headline:{material}",
+    )
 
 
 @dataclass(slots=True)

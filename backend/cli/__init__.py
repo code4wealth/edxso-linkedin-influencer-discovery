@@ -42,7 +42,9 @@ def fail(message: str) -> typer.Exit:
     return typer.Exit(code=1)
 
 
-def _export(session: Session, run_id: str, format_: Format, out: Path) -> None:
+def _export(
+    session: Session, run_id: str, format_: Format, out: Path, *, csv_bom: bool = False
+) -> None:
     formats: tuple[ExportFormat, ...]
     match format_:
         case Format.CSV:
@@ -54,7 +56,8 @@ def _export(session: Session, run_id: str, format_: Format, out: Path) -> None:
     try:
         snapshot = load_snapshot(session, run_id)
         files = {
-            out / snapshot.filename(kind): snapshot.render(kind).encode("utf-8") for kind in formats
+            out / snapshot.filename(kind): snapshot.encode(kind, csv_bom=csv_bom)
+            for kind in formats
         }
         out.mkdir(parents=True, exist_ok=True)
         for path, data in files.items():
@@ -83,6 +86,7 @@ def run(
     supplied_file: Annotated[Path | None, typer.Option()] = None,
     top: Annotated[int, typer.Option(min=1)] = 25,
     export_dir: Annotated[Path | None, typer.Option()] = None,
+    csv_bom: Annotated[bool, typer.Option(help="Add a UTF-8 BOM to CSV exports.")] = False,
 ) -> None:
     """Discover, analyze, and rank commenters."""
     try:
@@ -111,6 +115,10 @@ def run(
                 f"Links: {summary.counts.links}  Review: {result.needs_review}  "
                 f"Model calls: {result.model_calls}"
             )
+            typer.echo(
+                "Token counts: "
+                + " ".join(f"{key}={count}" for key, count in result.token_usage.items())
+            )
             people = session.scalars(
                 select(Commenter)
                 .where(Commenter.run_id == row.id)
@@ -123,7 +131,7 @@ def run(
                     f"{person.total_score:.2f}"
                 )
             if export_dir is not None:
-                _export(session, row.id, Format.BOTH, export_dir)
+                _export(session, row.id, Format.BOTH, export_dir, csv_bom=csv_bom)
     except PipelineError as error:
         raise fail(str(error)) from None
     except ProviderDataError:
@@ -137,10 +145,11 @@ def export(
     run_id: Annotated[str, typer.Option()],
     format_: Annotated[Format, typer.Option("--format")] = Format.BOTH,
     out: Annotated[Path, typer.Option()] = Path("exports"),
+    csv_bom: Annotated[bool, typer.Option(help="Add a UTF-8 BOM to CSV exports.")] = False,
 ) -> None:
     """Export a ranked run."""
     with get_session_factory()() as session:
-        _export(session, run_id, format_, out)
+        _export(session, run_id, format_, out, csv_bom=csv_bom)
 
 
 @app.command("list-runs")
@@ -176,8 +185,9 @@ def audit() -> None:
     """Check the repository and database without making network requests."""
     with get_session_factory()() as session:
         checks = audit_checks(session)
-    typer.echo("RESULT | CHECK")
+    typer.echo("RESULT | CHECK | LOCATION")
     for check in checks:
-        typer.echo(f"{'PASS' if check.passed else 'FAIL'} | {check.name}")
+        status = "BLOCKER" if not check.passed else "WARNING" if check.warning else "OK"
+        typer.echo(f"{status} | {check.name} | {check.location}")
     if not all(check.passed for check in checks):
         raise typer.Exit(code=1)

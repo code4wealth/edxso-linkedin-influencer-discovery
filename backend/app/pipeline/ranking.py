@@ -58,7 +58,7 @@ def calculate_scores(
 ) -> ScoreComponents:
     similarity = normalize_similarity(embedding_similarity, low, high)
     if needs_review:
-        persona_fit, reach = 50 * similarity, 0.0
+        persona_fit, reach = 50 * 0.4 * similarity, 0.0
     else:
         persona_fit = 50 * (0.6 * llm_persona_score + 0.4 * similarity) * role_confidence
         reach = 30 * REACH_WEIGHTS[multi_school_level]
@@ -90,17 +90,15 @@ def _evidence_options(row: Commenter, item: AnalysisInput) -> list[Evidence]:
 
 def _explanation(
     row: Commenter,
-    item: AnalysisInput,
     score: ScoreComponents,
     evidence: Evidence | None,
     distinct_posts: int,
     post_count: int,
 ) -> str:
-    sources = (item.headline, *item.comments)
     details = [
         f"{label}: “{value}”"
         for label, value in (("role", row.role), ("organization", row.organization))
-        if value and any(value.casefold() in source.casefold() for source in sources)
+        if value and evidence and value.casefold() in evidence.quote.casefold()
     ]
     persona = (row.persona_label or "other").replace("_", " ")
     if row.needs_review:
@@ -185,9 +183,7 @@ def rank_run(
             row.multi_school_reach = score.multi_school_reach
             row.engagement_depth = score.engagement_depth
             row.total_score = score.total
-            row.explanation = _explanation(
-                row, inputs[row.id], score, evidence, engaged, post_count
-            )
+            row.explanation = _explanation(row, score, evidence, engaged, post_count)
 
         people.sort(
             key=lambda row: (

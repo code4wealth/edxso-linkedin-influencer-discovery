@@ -25,12 +25,18 @@ _CSV_FIELDS = (
     "rank",
     *_SCORES,
     "name",
+    "commenter_name",
     "profile_url",
     "headline",
     "role",
     "org",
+    "organization",
     "location",
     "persona",
+    "persona_label",
+    "school_ecosystem_signals",
+    "multi_school_level",
+    "all_post_urls",
     "explanation",
     "weak_identity",
     "needs_review",
@@ -75,11 +81,17 @@ class ExportSnapshot:
     def render(self, format_: ExportFormat) -> str:
         return self._csv() if format_ == "csv" else self._json()
 
+    def encode(self, format_: ExportFormat, *, csv_bom: bool = False) -> bytes:
+        return self.render(format_).encode("utf-8-sig" if csv_bom and format_ == "csv" else "utf-8")
+
     def _csv(self) -> str:
         stream = StringIO(newline="")
         writer = csv.DictWriter(stream, fieldnames=_CSV_FIELDS)
         writer.writeheader()
         meta = {key: self.run[key] for key in _METADATA}
+        urls: dict[str, dict[object, None]] = defaultdict(dict)
+        for link in self.links:
+            urls[str(link["commenter_id"])][self.posts[str(link["post_id"])]["url"]] = None
         for link in self.links:
             person = self.people[str(link["commenter_id"])]
             post = self.posts[str(link["post_id"])]
@@ -89,12 +101,22 @@ class ExportSnapshot:
                 **{key: person[key] for key in _SCORES},
                 "rank": person["rank"],
                 "name": person["display_name"],
+                "commenter_name": person["display_name"],
                 "profile_url": person["profile_url"],
                 "headline": person["headline"],
                 "role": person["role"],
                 "org": person["organization"],
+                "organization": person["organization"],
                 "location": person["location"],
                 "persona": person["persona_label"],
+                "persona_label": person["persona_label"],
+                "school_ecosystem_signals": json.dumps(
+                    person["school_ecosystem_signals"], ensure_ascii=False
+                ),
+                "multi_school_level": person["multi_school_level"],
+                "all_post_urls": json.dumps(
+                    list(urls[str(link["commenter_id"])]), ensure_ascii=False
+                ),
                 "explanation": person["explanation"],
                 "weak_identity": person["weak_identity"],
                 "needs_review": person["needs_review"],
@@ -128,12 +150,24 @@ class ExportSnapshot:
                     "comments": comments,
                 }
             )
-            by_person[person_id].append({**post, "comments": comments})
+            by_person[person_id].append(
+                {
+                    **post,
+                    "comment_excerpt": comments[0]["comment_excerpt"],
+                    "comments": comments,
+                }
+            )
+        scores = {key: {k: person[k] for k in _SCORES} for key, person in self.people.items()}
         payload = {
             "run": self.run,
             "posts": [{**value, "commenters": by_post[key]} for key, value in self.posts.items()],
             "commenters": [
-                {**value, "scores": {k: value[k] for k in _SCORES}, "posts": by_person[key]}
+                {
+                    **value,
+                    "scores": scores[key],
+                    "score_breakdown": scores[key],
+                    "posts": by_person[key],
+                }
                 for key, value in self.people.items()
             ],
         }
@@ -157,7 +191,15 @@ def load_snapshot(session: Session, run_id: str) -> ExportSnapshot:
         )
     }
     people = {
-        p.id: commenter_view(p)
+        p.id: {
+            **commenter_view(p),
+            "profile_url": p.profile_url or "not available",
+            "location": p.location or "not available",
+            "role": p.role or "Unknown",
+            "organization": p.organization or "Unknown",
+            "school_ecosystem_signals": p.signals_json.get("school_ecosystem_signals", []),
+            "multi_school_level": p.multi_school_level or 0,
+        }
         for p in session.scalars(
             select(Commenter)
             .where(Commenter.run_id == run_id)

@@ -100,7 +100,8 @@ def test_cli_runs_and_audits_then_purges(db: Session) -> None:
     result = runner.invoke(cli_app, ["audit"])
     assert result.exit_code == 1
     assert (
-        "FAIL | Ranks contiguous" in result.output and "FAIL | No emails or phones" in result.output
+        "BLOCKER | Ranks contiguous" in result.output
+        and "BLOCKER | No emails or phones" in result.output
     )
     assert "fake@example.invalid" not in result.output
     deleted = runner.invoke(cli_app, ["purge", "--run-id", run_id])

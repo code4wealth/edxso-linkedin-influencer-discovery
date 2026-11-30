@@ -1,4 +1,5 @@
 import json
+import logging
 import re
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
@@ -38,6 +39,10 @@ class InvalidModelOutput(LlmClientError):
     pass
 
 
+class ModelUnavailable(LlmClientError):
+    pass
+
+
 class ModelHTTPError(LlmClientError):
     def __init__(self, service: Service, status: int) -> None:
         self.status = status
@@ -72,6 +77,8 @@ _RETRYABLE = {429, 500, 502, 503, 504}
 _FENCE = re.compile(r"\A```(?:json)?\s*(.*?)\s*```\Z", re.IGNORECASE | re.DOTALL)
 _REQUEST_LOCK = Lock()
 EMBEDDING_BATCH_LIMIT = 50
+_FINISH_REASONS = {"stop", "length", "content_filter", "tool_calls", "function_call"}
+_log = logging.getLogger(__name__)
 
 
 def _retry_delay(attempt: int, header: str | None) -> float:
@@ -144,8 +151,10 @@ class LlmClient:
         self.wait = wait
         self.max_calls = max_calls if max_calls is not None else self.settings.llm_max_calls
         self.call_count = 0
+        self.token_usage = dict.fromkeys(("prompt_tokens", "completion_tokens", "total_tokens"), 0)
         self.deadline: float | None = None
         self.use_response_format = self.settings.llm_use_response_format
+        self.chat_unavailable = False
 
     def _service(self, kind: Service) -> tuple[httpx.URL, str, str]:
         settings = self.settings
@@ -182,13 +191,34 @@ class LlmClient:
     def _store(self, key: str, payload: CacheValue) -> None:
         self.session.add(LlmCacheEntry(run_id=self.run_id, key=key, payload=payload))
 
+    def _chat_failure(
+        self, status: int | None, error: Exception, finish: str | None = None, length: int = 0
+    ) -> None:
+        _log.warning(
+            "run_id=%s call=%d http_status=%s finish_reason=%s content_length=%d error_type=%s",
+            self.run_id,
+            self.call_count,
+            status,
+            finish if finish in _FINISH_REASONS else "unknown",
+            length,
+            type(error).__name__,
+        )
+
+    def _count_usage(self, payload: object) -> None:
+        usage = payload.get("usage") if isinstance(payload, dict) else None
+        if isinstance(usage, dict):
+            for key in self.token_usage:
+                value = usage.get(key)
+                if type(value) is int and value >= 0:
+                    self.token_usage[key] += value
+
     def _send(self, service: Service, data: dict[str, object]) -> httpx.Response:
         with _REQUEST_LOCK:
             remaining = self.deadline - monotonic() if self.deadline is not None else 60.0
             if remaining <= 0:
-                raise LlmClientError("Model deadline exceeded.")
+                raise ModelUnavailable("Model deadline exceeded.")
             if self.max_calls is not None and self.call_count >= self.max_calls:
-                raise LlmClientError("Model request budget exhausted.")
+                raise ModelUnavailable("Model request budget exhausted.")
             endpoint, key, model = self._service(service)
             self.call_count += 1
             with httpx.Client(
@@ -207,20 +237,29 @@ class LlmClient:
         for attempt in range(6):
             try:
                 response = self._send(service, data)
-            except httpx.RequestError:
-                error = LlmClientError(f"{service} connection failed.")
+            except httpx.RequestError as exc:
+                if service == "llm":
+                    self._chat_failure(None, exc)
+                error = ModelUnavailable(f"{service} connection failed.")
                 delay = _retry_delay(attempt, None)
             else:
                 if response.is_success:
+                    if service == "embedding":
+                        try:
+                            self._count_usage(response.json())
+                        except (ValueError, UnicodeError):
+                            pass  # The embedding validator handles malformed responses.
                     return response
                 error = ModelHTTPError(service, response.status_code)
+                if service == "llm":
+                    self._chat_failure(response.status_code, error)
                 if response.status_code not in _RETRYABLE:
                     raise error
                 delay = _retry_delay(attempt, response.headers.get("Retry-After"))
             if attempt == 5 or (self.deadline is not None and monotonic() + delay >= self.deadline):
                 raise error from None
             if self.max_calls is not None and self.call_count >= self.max_calls:
-                raise LlmClientError("Model request budget exhausted.") from None
+                raise ModelUnavailable("Model request budget exhausted.") from None
             self.wait(delay)
         raise AssertionError("Unreachable retry state")
 
@@ -268,13 +307,30 @@ class LlmClient:
                     response = self._post("llm", data)
             else:
                 response = self._post("llm", data)
+            finish, length = None, 0
             try:
-                content = (
-                    _Chat.model_validate_json(response.content).choices[0].message.content.strip()
-                )
+                payload = response.json()
+                self._count_usage(payload)
+                if isinstance(payload, dict) and isinstance(
+                    choices := payload.get("choices"), list
+                ):
+                    if choices and isinstance(choice := choices[0], dict):
+                        reason, message = choice.get("finish_reason"), choice.get("message")
+                        finish = reason if isinstance(reason, str) else None
+                        if isinstance(message, dict) and isinstance(
+                            raw := message.get("content"), str
+                        ):
+                            length = len(raw)
+                content = _Chat.model_validate(payload).choices[0].message.content.strip()
                 fenced = _FENCE.fullmatch(content)
                 return parse(fenced[1] if fenced else content)
-            except (ValidationError, InvalidModelOutput, json.JSONDecodeError):
+            except (
+                ValidationError,
+                InvalidModelOutput,
+                json.JSONDecodeError,
+                UnicodeError,
+            ) as error:
+                self._chat_failure(response.status_code, error, finish, length)
                 continue
         raise InvalidModelOutput("Chat response failed structured validation twice.")
 
@@ -309,8 +365,15 @@ class LlmClient:
                 return rows
 
             try:
+                if self.chat_unavailable:
+                    raise ModelUnavailable("Chat unavailable for this run.")
                 rows = self.structured_chat(SYSTEM_PROMPT, classification_prompt(batch), parse)
             except LlmClientError as error:
+                if isinstance(error, ModelUnavailable) or (
+                    isinstance(error, ModelHTTPError)
+                    and error.status in _RETRYABLE | {401, 403, 404}
+                ):
+                    self.chat_unavailable = True
                 rows = []
                 for key in missing:
                     # A malformed answer is cacheable; an outage or budget limit is not.
@@ -350,6 +413,8 @@ class LlmClient:
             return None
         if cached is not None:
             return accept(Evidence.model_validate(cached))
+        if self.chat_unavailable:
+            return None
         try:
             chosen = self.structured_chat(
                 EXPLANATION_SYSTEM_PROMPT,

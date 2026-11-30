@@ -6,8 +6,9 @@ from pydantic import AliasChoices, Field, PositiveInt, SecretStr, field_validato
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_RANKING_SIM_LOW = 0.15
-DEFAULT_RANKING_SIM_HIGH = 0.65
+# Gemini cosine bounds fitted to the labeled synthetic fixture, not to real leads.
+DEFAULT_RANKING_SIM_LOW = 0.695
+DEFAULT_RANKING_SIM_HIGH = 0.7425
 
 
 class Settings(BaseSettings):
@@ -41,8 +42,18 @@ class Settings(BaseSettings):
     llm_batch_size: PositiveInt = 5
     llm_use_response_format: bool = True
     llm_max_calls: PositiveInt | None = None
-    ranking_sim_low: float = Field(default=DEFAULT_RANKING_SIM_LOW, ge=-1, le=1)
-    ranking_sim_high: float = Field(default=DEFAULT_RANKING_SIM_HIGH, ge=-1, le=1)
+    ranking_sim_low: float = Field(
+        default=DEFAULT_RANKING_SIM_LOW,
+        ge=-1,
+        le=1,
+        validation_alias=AliasChoices("SIM_LOW", "RANKING_SIM_LOW", "ranking_sim_low"),
+    )
+    ranking_sim_high: float = Field(
+        default=DEFAULT_RANKING_SIM_HIGH,
+        ge=-1,
+        le=1,
+        validation_alias=AliasChoices("SIM_HIGH", "RANKING_SIM_HIGH", "ranking_sim_high"),
+    )
     explain_with_llm: bool = False
 
     @field_validator("database_path", "test_dataset_path", "supplied_file_path", mode="before")
