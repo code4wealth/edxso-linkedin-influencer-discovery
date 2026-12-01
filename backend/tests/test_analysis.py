@@ -135,6 +135,36 @@ def test_analysis_batched_grounded_and_cached(
     assert db.scalar(select(func.count()).select_from(LlmCacheEntry)) == 0
 
 
+@pytest.mark.parametrize("change", ["prompt", "model"])
+def test_classification_cache_varies_by_prompt_version_and_model(
+    db: Session,
+    model_run: tuple[str, LlmClient, FakeModel],
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    run_id, original, fake = model_run
+    item = AnalysisInput("Depot schedule coordinator", (), ())
+
+    def classify(settings: Settings) -> int:
+        client = LlmClient(db, run_id, settings=settings, transport=httpx.MockTransport(fake))
+        assert client.classify({"synthetic": item})["synthetic"] is not None
+        db.commit()
+        return client.call_count
+
+    settings = original.settings
+    assert classify(settings) == 1
+    assert classify(settings) == 0
+    if change == "prompt":
+        monkeypatch.setattr(
+            llm_client, "SYSTEM_PROMPT", llm_client.SYSTEM_PROMPT + "\nTest version."
+        )
+    else:
+        settings = settings.model_copy(update={"llm_model": "another-test-model"})
+    assert classify(settings) == 1
+    assert classify(settings) == 0
+    assert fake.batch_sizes == [1, 1]
+
+
 def test_malformed_retried_once_then_needs_review(
     db: Session, model_run: tuple[str, LlmClient, FakeModel]
 ) -> None:
@@ -176,9 +206,9 @@ def test_analysis_persists_explicit_organization_and_location(
             return response
         result = json.loads(response.json()["choices"][0]["message"]["content"])[0]
         assert result["role"] == headline
-        result.update(
-            role="Head of Operations", organization="Fixture Learning Trust", location="Bristol"
-        )
+        role, affiliation = result["role"].split(" at ")
+        organization, location = affiliation.split(" | ")
+        result.update(role=role, organization=organization, location=location)
         return httpx.Response(
             200, json={"choices": [{"message": {"content": json.dumps([result])}}]}
         )

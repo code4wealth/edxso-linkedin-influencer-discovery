@@ -91,6 +91,7 @@ EMBEDDING_BATCH_LIMIT = 50
 _FINISH_REASONS = {"stop", "length", "content_filter", "tool_calls", "function_call"}
 _GROQ_GPT_OSS = {"openai/gpt-oss-20b", "openai/gpt-oss-120b"}
 _GROQ_COMPLETION_BUDGET = 4096
+_JSON_REPAIR_INSTRUCTION = "\nRepair: produce valid JSON only, with every required field and ID."
 _log = logging.getLogger(__name__)
 
 
@@ -406,11 +407,7 @@ class LlmClient:
         groq_gpt_oss = endpoint.host == "api.groq.com" and model in _GROQ_GPT_OSS
         completion_budget = _GROQ_COMPLETION_BUDGET
         for repair in (False, True):
-            instruction = system
-            if repair:
-                instruction += (
-                    "\nRepair: produce valid JSON only, with every required field and ID."
-                )
+            instruction = system + _JSON_REPAIR_INSTRUCTION if repair else system
             data: dict[str, object] = {
                 "messages": [
                     {"role": "system", "content": instruction},
@@ -470,9 +467,14 @@ class LlmClient:
     def classify(
         self, items: dict[str, AnalysisInput], *, retry_review: bool = False
     ) -> dict[str, CommenterAnalysis | None]:
+        system_prompt = SYSTEM_PROMPT
+        prompt_version = content_hash(system_prompt, _JSON_REPAIR_INSTRUCTION)
+        # Key the rendered user prompt without depending on a generated commenter ID.
         keys = {
-            i: self._key("llm", "classification-v1", SYSTEM_PROMPT, item.text())
-            for i, item in items.items()
+            identifier: self._key(
+                "llm", "classification-v2", prompt_version, classification_prompt({"": item})
+            )
+            for identifier, item in items.items()
         }
         parsed: dict[str, CommenterAnalysis | None] = {}
         missing: dict[str, str] = {}
@@ -507,7 +509,7 @@ class LlmClient:
             try:
                 if self.chat_unavailable:
                     raise ModelUnavailable("Chat unavailable for this run.")
-                rows = self.structured_chat(SYSTEM_PROMPT, classification_prompt(batch), parse)
+                rows = self.structured_chat(system_prompt, classification_prompt(batch), parse)
             except LlmClientError as error:
                 rows = []
                 for key in missing:
