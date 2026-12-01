@@ -96,7 +96,9 @@ erDiagram
 
 ## Limitations and deliverables
 
-**Latest live synthetic check:** Resuming the prior 50-commenter run classified all 10 review rows in two Groq calls. The same run now has 50 classified rows (24 populated roles, no named organisations or locations). The advisor ranked #4, the keyword-stuffed vendor #49, and the furniture technician #38. This meets the synthetic coverage and ranking gates. Forty classifications were carried forward; only the 10 retried rows used the stricter prompt. See the [technical note](TECHNICAL_NOTE.md) for the earlier live results and evidence review.
+**Latest live synthetic check:** Clean run `7a9a39e2-d83b-421c-b203-8008a76efaa6` used the current prompt for all 50 commenters: **50 classified, 0 needing review**, in **108.36 seconds and 18 model calls**. Six HTTP 429s recovered. Populated role/organisation/location counts were **32/0/0**. Advisor 009 ranked **#6**, keyword vendor 013 **#50**, furniture technician 014 **#35**, and the second 014 identity **#10**. Both synthetic acceptance gates passed.
+
+Personas: 40 `other`, 4 `consultant_advisor`, and 1 each `decision_maker_connector`, `edtech_entrepreneur`, `former_principal`, `network_operator`, `school_director_owner`, and `trustee`. Organisation and location are zero because the synthetic headlines contain no named organisations or locations. An offline test extracts both from a mocked headline and verifies that they are stored. See the [technical note](TECHNICAL_NOTE.md) for the role-count comparison and cache behavior.
 
 Coverage depends on the authorized input. Reported counts expose gaps but cannot recover missing comments. Scores estimate relevance, not verified roles or influence. Check `needs_review` results before using them. Regex redaction is not anonymization. Local SQLite and in-process background tasks are not a durable multi-user service; schedule purge externally if you need automatic retention enforcement.
 
