@@ -1,0 +1,185 @@
+{
+  "data_source": "LABELED_TEST_DATASET",
+  "phrase": "K12 B2B Sales",
+  "disclaimer": "Entirely synthetic. No real people. Not LinkedIn data.",
+  "posts": [
+    {
+      "url": "https://example.invalid/posts/extended-1",
+      "author_name": "Test Persona 121",
+      "posted_at": "2026-02-10T09:00:00Z",
+      "snippet": "K12 B2B Sales: What should a school and its suppliers agree on before a pilot starts?",
+      "expected_comment_count": 10,
+      "data_source": "LABELED_TEST_DATASET"
+    },
+    {
+      "url": "https://example.invalid/posts/extended-2",
+      "author_name": "Test Persona 122",
+      "posted_at": "2026-02-11T09:00:00Z",
+      "snippet": "K12 B2B Sales: How do you tell whether a pilot is ready to become part of the school routine?",
+      "expected_comment_count": 10,
+      "data_source": "LABELED_TEST_DATASET"
+    }
+  ],
+  "comments": [
+    {
+      "post_url": "https://example.invalid/posts/extended-1",
+      "commenter_name": "Test Persona 101",
+      "commenter_profile_url": "https://example.invalid/in/test-persona-101",
+      "headline": "Head of Operations at Example Bramblewick Academy Trust | Leeds",
+      "comment_text": "I coordinate facilities across our campuses. We agree on a named escalation contact before trialling new equipment.",
+      "data_source": "LABELED_TEST_DATASET"
+    },
+    {
+      "post_url": "https://example.invalid/posts/extended-1",
+      "commenter_name": "Test Persona 102",
+      "commenter_profile_url": "https://example.invalid/in/test-persona-102",
+      "headline": "Founder, Sample Chalkorbit EdTech Ltd, Pune",
+      "comment_text": "I build attendance tools for schools. I ask the office team to show us how they handle a missing register before we demonstrate anything.",
+      "data_source": "LABELED_TEST_DATASET"
+    },
+    {
+      "post_url": "https://example.invalid/posts/extended-1",
+      "commenter_name": "Test Persona 103",
+      "commenter_profile_url": "https://example.invalid/in/test-persona-103",
+      "headline": "School Director at Demo Wrenmere Learning Academy | Glasgow",
+      "comment_text": "I approve purchases for our campus. For a pilot, I reserve time for the teachers who will test it and ask them to keep a short log.",
+      "data_source": "LABELED_TEST_DATASET"
+    },
+    {
+      "post_url": "https://example.invalid/posts/extended-1",
+      "commenter_name": "Test Persona 104",
+      "commenter_profile_url": "https://example.invalid/in/test-persona-104",
+      "headline": "Trustee, Example Foxglade Schools Foundation, Bristol",
+      "comment_text": "Our governing board asks who can approve an extension and what the costs would be before signing off on a pilot.",
+      "data_source": "LABELED_TEST_DATASET"
+    },
+    {
+      "post_url": "https://example.invalid/posts/extended-1",
+      "commenter_name": "Test Persona 105",
+      "commenter_profile_url": "https://example.invalid/in/test-persona-105",
+      "headline": "Partnerships Manager at Sample Bellweather Principals Forum | Cardiff",
+      "comment_text": "I arrange roundtables for principals. They like to hear from a peer who has already tried the approach.",
+      "data_source": "LABELED_TEST_DATASET"
+    },
+    {
+      "post_url": "https://example.invalid/posts/extended-1",
+      "commenter_name": "Test Persona 106",
+      "commenter_profile_url": "https://example.invalid/in/test-persona-106",
+      "headline": "Former Principal, Demo Kestrelgate Primary School, Durham",
+      "comment_text": "I used to run a primary school and now advise heads on procurement. I recommend agreeing how to end the trial before it starts.",
+      "data_source": "LABELED_TEST_DATASET"
+    },
+    {
+      "post_url": "https://example.invalid/posts/extended-1",
+      "commenter_name": "Test Persona 107",
+      "commenter_profile_url": "https://example.invalid/in/test-persona-107",
+      "headline": "Network Operations Lead at Example Northquill Schools Network | Manchester",
+      "comment_text": "I oversee school operations across our network. We start at two campuses with different routines before making a broader decision.",
+      "data_source": "LABELED_TEST_DATASET"
+    },
+    {
+      "post_url": "https://example.invalid/posts/extended-1",
+      "commenter_name": "Test Persona 108",
+      "commenter_profile_url": "https://example.invalid/in/test-persona-108",
+      "headline": "Literacy Workshop Facilitator | York",
+      "comment_text": "I ask participants to write down what they hope to practise in the first session.",
+      "data_source": "LABELED_TEST_DATASET"
+    },
+    {
+      "post_url": "https://example.invalid/posts/extended-1",
+      "commenter_name": "Test Persona 109",
+      "commenter_profile_url": "https://example.invalid/in/test-persona-109",
+      "headline": "Curriculum Coach",
+      "comment_text": "A simple checklist is easier to revisit once the term gets busy.",
+      "data_source": "LABELED_TEST_DATASET"
+    },
+    {
+      "post_url": "https://example.invalid/posts/extended-1",
+      "commenter_name": "Test Persona 110",
+      "commenter_profile_url": "https://example.invalid/in/test-persona-110",
+      "headline": "Payroll Specialist at Sample Ternbolt Marine Works | Liverpool",
+      "comment_text": "At our boat repair yard we test payroll imports on a sample file before using the new tool for a pay run.",
+      "data_source": "LABELED_TEST_DATASET"
+    },
+    {
+      "post_url": "https://example.invalid/posts/extended-2",
+      "commenter_name": "Test Persona 111",
+      "commenter_profile_url": "https://example.invalid/in/test-persona-111",
+      "headline": "School Finance Manager, Example Willowfen Academy Trust, Nottingham",
+      "comment_text": "I ask for a breakdown of one-off costs and support costs before putting a renewal into next year's budget.",
+      "data_source": "LABELED_TEST_DATASET"
+    },
+    {
+      "post_url": "https://example.invalid/posts/extended-2",
+      "commenter_name": "Test Persona 112",
+      "commenter_profile_url": "https://example.invalid/in/test-persona-112",
+      "headline": "Admissions Lead at Demo Pebblearch School | Reading",
+      "comment_text": "We follow up on a few routine enquiries ourselves before asking families to use the new form.",
+      "data_source": "LABELED_TEST_DATASET"
+    },
+    {
+      "post_url": "https://example.invalid/posts/extended-2",
+      "commenter_name": "Test Persona 113",
+      "commenter_profile_url": "https://example.invalid/in/test-persona-113",
+      "headline": "Co-founder, Sample Deskfinch Learning Tools, Bengaluru",
+      "comment_text": "We make lesson planning software for teachers. I check whether a school can export its plans before the trial ends.",
+      "data_source": "LABELED_TEST_DATASET"
+    },
+    {
+      "post_url": "https://example.invalid/posts/extended-2",
+      "commenter_name": "Test Persona 114",
+      "commenter_profile_url": "https://example.invalid/in/test-persona-114",
+      "headline": "Warehouse Planner at Example Cinderwing Logistics | Coventry",
+      "comment_text": "On the dispatch floor, I compare the morning and evening handovers before changing our stock process.",
+      "data_source": "LABELED_TEST_DATASET"
+    },
+    {
+      "post_url": "https://example.invalid/posts/extended-2",
+      "commenter_name": "Test Persona 115",
+      "commenter_profile_url": "https://example.invalid/in/test-persona-115",
+      "headline": "Product Illustrator, Bath",
+      "comment_text": "For the packaging I draw, a sample print usually catches mistakes the screen preview misses.",
+      "data_source": "LABELED_TEST_DATASET"
+    },
+    {
+      "post_url": "https://example.invalid/posts/extended-2",
+      "commenter_name": "Test Persona 116",
+      "commenter_profile_url": "https://example.invalid/in/test-persona-116",
+      "headline": "School Librarian at Demo Fernbridge Academy",
+      "comment_text": "Our library trial included checking out a book, returning it, and correcting a mistake at the desk.",
+      "data_source": "LABELED_TEST_DATASET"
+    },
+    {
+      "post_url": "https://example.invalid/posts/extended-2",
+      "commenter_name": "Test Persona 117",
+      "commenter_profile_url": "https://example.invalid/in/test-persona-117",
+      "headline": "Cabinet Repair Technician",
+      "comment_text": "I label spare hinges by size so I can find them quickly when a drawer needs work.",
+      "data_source": "LABELED_TEST_DATASET"
+    },
+    {
+      "post_url": "https://example.invalid/posts/extended-2",
+      "commenter_name": "Test Persona 118",
+      "commenter_profile_url": "https://example.invalid/in/test-persona-118",
+      "headline": "Compliance Analyst at Sample Mothglass Insurance",
+      "comment_text": "In insurance, I review the exception log before a trial process becomes standard.",
+      "data_source": "LABELED_TEST_DATASET"
+    },
+    {
+      "post_url": "https://example.invalid/posts/extended-2",
+      "commenter_name": "Test Persona 119",
+      "commenter_profile_url": "https://example.invalid/in/test-persona-119",
+      "headline": "Regional Academic Lead, Example Alderloop Education Trust | Sheffield",
+      "comment_text": "I coordinate staff training across several schools. A pilot is ready to expand when another campus can run the training without me.",
+      "data_source": "LABELED_TEST_DATASET"
+    },
+    {
+      "post_url": "https://example.invalid/posts/extended-2",
+      "commenter_name": "Test Persona 120",
+      "commenter_profile_url": "https://example.invalid/in/test-persona-120",
+      "headline": "Community Events Coordinator at Demo Copperjay Arts Circle | Dundee",
+      "comment_text": "We put on gallery openings. For a new booking process I ask volunteers to try moving an appointment as well as making one.",
+      "data_source": "LABELED_TEST_DATASET"
+    }
+  ]
+}

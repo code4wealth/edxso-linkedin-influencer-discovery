@@ -78,6 +78,8 @@ python -m cli purge --run-id ID        # or --older-than-days N
 python -m cli audit
 ```
 
+To test organisation and location extraction with the separate 20-commenter synthetic fixture, set `$env:TEST_DATASET_PATH = 'backend/data/test_dataset_extended/dataset.json'` and run `python -m cli run --mode test --posts 2`. The built-in default remains `backend/data/test_dataset/dataset.json`; remove the environment override to return to it. Both fixtures use `LABELED_TEST_DATASET`.
+
 CSV preserves one row per comment link and neutralizes spreadsheet formulas. JSON groups the same links under posts and under commenters. Both use the run completion time for deterministic `generated_at`. The UI shows `comments_retrieved` against `comment_count_reported` (also `expected_comment_count`). `phrase_match` is `exact|variant|none`, deliberately not the PRD's `semantic`: discovery recognizes normalized variants and excludes `none` from results.
 
 `analysis_quality` is `full`, `partial`, or `degraded` for new ranked runs. Affected rows show `analysis_status=unclassified` and `needs_review`; their scores use embeddings and observed repeat engagement only. Do not interpret them as hybrid ranking or verified persona fit. See the [technical note](TECHNICAL_NOTE.md) for the contrastive scoring method and verification limits.
