@@ -33,6 +33,8 @@ npm run dev -- --hostname 127.0.0.1
 
 Open <http://localhost:3000>. FastAPI docs are at <http://localhost:8000/docs>; `/health` is a liveness check. Keep both services local; there is no production authentication. For a production frontend build, set `NEXT_PUBLIC_API_BASE_URL` **before** `npm run build`.
 
+The workbench opens the latest saved run when available. To start a new one, choose **Labeled Test Dataset**, **Real Curated Data** (`SUPPLIED_FILE_PATH`), **Supplied URLs** (upload or paste JSON with posts and comments; optional URLs narrow the selection), or **Compliant API** (configured licensed provider). Select a source post to filter the rankings, or select a person's name to inspect the scoring and source comments. For an existing database, run `python -m alembic upgrade head` before restarting the backend.
+
 If the default ports are occupied, choose unused local ports: change Uvicorn's `--port`, add `--port PORT` to the Next.js command, point `NEXT_PUBLIC_API_BASE_URL` at the new API URL, and set `FRONTEND_ORIGIN` for the backend to the exact browser origin.
 
 On macOS/Linux, copy `.env.example` to `.env` only if it does not exist, then run the same backend commands from `backend/` using `python3 -m venv .venv`, `source .venv/bin/activate`, and `python` instead of the Windows executable path. For the frontend, use `export NEXT_PUBLIC_API_BASE_URL=http://localhost:8000` before the same npm commands.

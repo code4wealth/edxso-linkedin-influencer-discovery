@@ -1,5 +1,6 @@
 export const API = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000").replace(/\/+$/, "");
 export const runPath = (id: string) => `/api/runs/${encodeURIComponent(id)}`;
+export const exportUrl = (id: string, format: "csv" | "json") => `${API}${runPath(id)}/export?format=${format}`;
 
 export async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const response = await fetch(API + path, { ...options, cache: "no-store" });
@@ -27,16 +28,21 @@ export type Run = {
   id: string; phrase: string; data_source: Source; warnings: string[];
   status: "queued" | "running" | "awaiting_data" | "completed" | "failed";
   stage_statuses: Record<string, string>;
+  created_at: string | null;
 };
 export type Post = {
   id: string; url: string; author_name: string; posted_at: string | null; snippet: string;
   phrase_match: "exact" | "variant" | "none"; comments_retrieved: number;
   comment_count_reported: number | null; expected_comment_count: number | null;
+  author_headline?: string | null;
 };
 export type Person = {
   id: string; display_name: string; profile_url: string | null; role: string | null;
   organization: string | null; location: string | null; persona_label: string; rank: number;
   persona_fit: number; multi_school_reach: number; engagement_depth: number; total_score: number;
   explanation: string; weak_identity: boolean; needs_review: boolean;
+  is_test_record: boolean;
+  headline: string | null;
+  signals?: { school_ecosystem_signals?: string[] };
   posts: (Post & { comments: { link_id: string; comment_excerpt: string; commented_at: string | null }[] })[];
 };
