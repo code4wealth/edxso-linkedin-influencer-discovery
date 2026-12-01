@@ -288,7 +288,7 @@ def _strings(value: object) -> Iterator[str]:
 def database_has_contacts(session: Session, run_id: str | None = None) -> bool:
     fields = {
         Run: (Run.phrase, Run.warnings_json),
-        Post: (Post.author_name, Post.snippet),
+        Post: (Post.author_name, Post.author_headline, Post.snippet),
         Commenter: (
             Commenter.display_name,
             Commenter.headline,

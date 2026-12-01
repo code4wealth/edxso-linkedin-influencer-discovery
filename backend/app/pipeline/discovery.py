@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import Post
 from app.pipeline.dedupe import normalize_url
-from app.providers.base import DataProvider, ProviderDataError
+from app.providers.base import DataProvider, ProviderDataError, sanitize_comment_fields
 from app.schemas.provider import PostRecord, ProviderResult
 
 POST_LIMIT = 5
@@ -50,6 +50,9 @@ def persist_posts(session: Session, run_id: str, records: dict[str, PostRecord])
             row = Post(run_id=run_id, url=url)
             session.add(row)
         row.author_name = record.author_name
+        headline, _ = sanitize_comment_fields({"headline": record.author_headline})
+        value = headline["headline"]
+        row.author_headline = (value[:300].rstrip() or None) if isinstance(value, str) else None
         row.posted_at = utc_timestamp(record.posted_at)
         row.snippet = record.snippet
         row.provider_ref = record.provider_ref

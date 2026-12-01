@@ -30,6 +30,7 @@ class RunRequest(BaseModel):
     mode: Mode
     posts_per_run: int | None = Field(default=None, gt=0)
     supplied_data: dict[str, object] | None = None
+    use_configured_supplied_file: bool = False
 
     @field_validator("phrase")
     @classmethod
@@ -71,10 +72,16 @@ def providers() -> list[dict[str, object]]:
 
 
 @router.post("/runs", status_code=202)
+@router.post("/discover", status_code=202)
 def start(request: RunRequest, db: Db, jobs: BackgroundTasks) -> dict[str, str]:
+    configured_file = request.use_configured_supplied_file
     if request.supplied_data is not None and request.mode != "supplied":
         raise HTTPException(422, "supplied_data requires supplied mode.")
-    waiting = request.mode == "supplied" and request.supplied_data is None
+    if configured_file and request.mode != "supplied":
+        raise HTTPException(422, "The configured supplied file requires supplied mode.")
+    if configured_file and request.supplied_data is not None:
+        raise HTTPException(422, "Choose the configured file or an inline payload.")
+    waiting = request.mode == "supplied" and request.supplied_data is None and not configured_file
     provider = None
     if not waiting:
         try:
@@ -192,6 +199,11 @@ def export_csv(run_id: str, db: Db) -> Response:
 @router.get("/runs/{run_id}/export.json")
 def export_json(run_id: str, db: Db) -> Response:
     return _download(run_id, db, "json")
+
+
+@router.get("/runs/{run_id}/export")
+def export_run(run_id: str, db: Db, format: ExportFormat) -> Response:
+    return _download(run_id, db, format)
 
 
 @router.delete("/runs/{run_id}", status_code=204)

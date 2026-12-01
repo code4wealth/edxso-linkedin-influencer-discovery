@@ -1,3 +1,4 @@
+import json
 from datetime import timedelta
 from pathlib import Path
 from time import monotonic
@@ -64,6 +65,34 @@ def test_api_explicit_paths_and_waiting_upload() -> None:
         )
         assert inline.status_code == 202 and len(client.get("/api/runs").json()) == 2
         assert client.delete(path).status_code == 204 and client.get(path).status_code == 404
+
+
+def test_workbench_discovery_and_export_with_configured_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.config import get_settings
+
+    source = tmp_path / "curated.json"
+    dataset = supplied_data()
+    dataset["phrase"] = "K12 B2B Sales"
+    dataset["posts"][0]["author_headline"] = "School Director contact@example.invalid"
+    source.write_text(json.dumps(dataset), encoding="utf-8")
+    monkeypatch.setenv("SUPPLIED_FILE_PATH", str(source))
+    get_settings.cache_clear()
+    with TestClient(app) as client:
+        request = {"mode": "supplied", "use_configured_supplied_file": True}
+        assert client.post("/api/discover", json={**request, "mode": "test"}).status_code == 422
+        created = client.post("/api/discover", json=request)
+        assert created.status_code == 202
+        path = f"/api/runs/{created.json()['run_id']}"
+        assert client.get(path).json()["status"] == "completed"
+        assert client.get(f"{path}/posts").json()[0]["author_headline"] == "School Director"
+        for output in ("csv", "json"):
+            download = client.get(f"{path}/export", params={"format": output})
+            legacy = client.get(f"{path}/export.{output}")
+            assert download.status_code == 200
+            assert download.headers["Content-Disposition"] == legacy.headers["Content-Disposition"]
+            assert download.content == legacy.content
 
 
 def test_pipeline_atomic_failure_and_no_payload_leak(

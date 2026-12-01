@@ -32,6 +32,7 @@ def post_view(post: Post) -> dict[str, object]:
         "id": post.id,
         "url": post.url,
         "author_name": post.author_name,
+        "author_headline": post.author_headline,
         "posted_at": iso_utc(post.posted_at),
         "snippet": post.snippet,
         "phrase_match": post.phrase_match,

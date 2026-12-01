@@ -68,6 +68,7 @@ class Post(Base):
     run_id: Mapped[str] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"), index=True)
     url: Mapped[str] = mapped_column(Text)
     author_name: Mapped[str]
+    author_headline: Mapped[str | None] = mapped_column(String(300))
     posted_at: Mapped[datetime | None]
     snippet: Mapped[str] = mapped_column(String(300))
     provider_ref: Mapped[str | None]

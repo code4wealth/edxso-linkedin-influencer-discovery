@@ -24,6 +24,7 @@ class PostRecord(BaseModel):
 
     url: NonEmptyText
     author_name: NonEmptyText
+    author_headline: str | None = None
     posted_at: datetime | None = None
     snippet: str
     provider_ref: str | None = None
