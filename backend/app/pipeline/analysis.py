@@ -12,6 +12,7 @@ from app.providers.base import sanitize_comment_fields
 from app.schemas.analysis import CommenterAnalysis
 
 REVIEW_WARNING_PREFIX = "Classification needs review: "
+_EMBEDDING_SIGNALS = ("non_school_cosine", "contrastive_margin", "contrastive_similarity")
 
 
 def run_commenters(session: Session, run_id: str) -> tuple[Run, list[Commenter]]:
@@ -79,38 +80,56 @@ def _persist(row: Commenter, result: CommenterAnalysis | None) -> None:
 
 
 def analyze_run(
-    session: Session, run_id: str, client: LlmClient | None = None, *, commit: bool = True
+    session: Session,
+    run_id: str,
+    client: LlmClient | None = None,
+    *,
+    resume: bool = False,
+    commit: bool = True,
 ) -> int:
     """Persist analysis and its run-scoped cache; return the number needing review."""
     run, people = run_commenters(session, run_id)
+    pending = [row for row in people if row.needs_review] if resume else people
     if client is None:
         client = LlmClient(session, run_id)
     if client.run_id != run_id or client.session is not session:
         raise ValueError("Analysis client must use the same run and session.")
     try:
         review_count = 0
-        if people:
-            client.ensure_ready()
-            inputs = analysis_inputs(session, run_id, people)
-            profiles = {
-                key: profile for key, item in inputs.items() if (profile := item.embedding_text())
-            }
-            matches = match_anchors(client, profiles)
-            for chunk in batched(people, min(5, client.settings.llm_batch_size)):
-                results = client.classify({row.id: inputs[row.id] for row in chunk})
+        if pending:
+            client.ensure_ready(include_embeddings=not resume)
+            inputs = analysis_inputs(session, run_id, pending)
+            matches = {}
+            if not resume:
+                profiles = {
+                    key: profile
+                    for key, item in inputs.items()
+                    if (profile := item.embedding_text())
+                }
+                matches = match_anchors(client, profiles)
+            for chunk in batched(pending, min(5, client.settings.llm_batch_size)):
+                results = client.classify(
+                    {row.id: inputs[row.id] for row in chunk}, retry_review=resume
+                )
                 for row in chunk:
-                    match = matches.get(row.id)
-                    row.best_anchor = match.label if match else None
-                    row.embedding_similarity = match.persona_cosine if match else None
+                    embedding = {
+                        key: row.signals_json[key]
+                        for key in _EMBEDDING_SIGNALS
+                        if resume and key in row.signals_json
+                    }
+                    if not resume:
+                        match = matches.get(row.id)
+                        row.best_anchor = match.label if match else None
+                        row.embedding_similarity = match.persona_cosine if match else None
+                        if match:
+                            embedding = {
+                                "non_school_cosine": match.non_school_cosine,
+                                "contrastive_margin": match.margin,
+                                "contrastive_similarity": match.similarity,
+                            }
                     row.input_hash = content_hash(inputs[row.id].text())
                     _persist(row, results[row.id])
-                    if match:
-                        row.signals_json = {
-                            **row.signals_json,
-                            "non_school_cosine": match.non_school_cosine,
-                            "contrastive_margin": match.margin,
-                            "contrastive_similarity": match.similarity,
-                        }
+                    row.signals_json = {**row.signals_json, **embedding}
                     review_count += row.needs_review
                 session.flush()
         statuses = {**run.stage_statuses, "analysis": "completed"}

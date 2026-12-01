@@ -80,29 +80,47 @@ def _export(
 
 @app.command()
 def run(
-    phrase: Annotated[str, typer.Option()] = DEFAULT_PHRASE,
-    mode: Annotated[Mode, typer.Option()] = Mode.TEST,
+    phrase: Annotated[
+        str | None, typer.Option(help=f"Search phrase (default: {DEFAULT_PHRASE}).")
+    ] = None,
+    mode: Annotated[Mode | None, typer.Option(help="Data source (default: test).")] = None,
     posts: Annotated[int | None, typer.Option(min=1)] = None,
     supplied_file: Annotated[Path | None, typer.Option()] = None,
     top: Annotated[int, typer.Option(min=1)] = 25,
     export_dir: Annotated[Path | None, typer.Option()] = None,
     csv_bom: Annotated[bool, typer.Option(help="Add a UTF-8 BOM to CSV exports.")] = False,
+    resume: Annotated[
+        str | None, typer.Option(help="Retry review rows in a ranked run ID.")
+    ] = None,
 ) -> None:
     """Discover, analyze, and rank commenters."""
+    if resume is not None and any(
+        value is not None for value in (phrase, mode, posts, supplied_file)
+    ):
+        raise typer.BadParameter("Uses the stored phrase, mode, and posts.", param_hint="--resume")
     try:
-        phrase = normalize_phrase(phrase)
-    except ValueError as error:
-        raise typer.BadParameter(str(error), param_hint="--phrase") from None
-    if supplied_file is not None and mode != Mode.SUPPLIED:
-        raise typer.BadParameter("Requires --mode supplied.", param_hint="--supplied-file")
-    try:
-        provider = (
-            SuppliedProvider(supplied_file) if supplied_file is not None else get_provider(mode)
-        )
-        if not provider.is_configured():
-            raise fail("Provider is not configured; check .env or provide a supplied file.")
         with get_session_factory()() as session:
-            result = run_pipeline(session, phrase=phrase, provider=provider, posts_per_run=posts)
+            if resume is not None:
+                result = run_pipeline(session, run_id=resume, resume=True)
+            else:
+                try:
+                    phrase = normalize_phrase(DEFAULT_PHRASE if phrase is None else phrase)
+                except ValueError as error:
+                    raise typer.BadParameter(str(error), param_hint="--phrase") from None
+                if supplied_file is not None and mode != Mode.SUPPLIED:
+                    raise typer.BadParameter(
+                        "Requires --mode supplied.", param_hint="--supplied-file"
+                    )
+                provider = (
+                    SuppliedProvider(supplied_file)
+                    if supplied_file is not None
+                    else get_provider(mode or Mode.TEST)
+                )
+                if not provider.is_configured():
+                    raise fail("Provider is not configured; check .env or provide a supplied file.")
+                result = run_pipeline(
+                    session, phrase=phrase, provider=provider, posts_per_run=posts
+                )
             summary = result.ingestion
             row = session.get(Run, summary.run_id)
             if result.needs_review:

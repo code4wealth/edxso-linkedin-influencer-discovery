@@ -92,6 +92,8 @@ def test_cli_runs_and_audits_then_purges(db: Session) -> None:
     assert "LABELED_TEST_DATASET" in run.output and "Posts: 5" in run.output
     run_id = db.scalars(select(Run.id)).one()
     assert run_id in runner.invoke(cli_app, ["list-runs"]).output
+    resume = runner.invoke(cli_app, ["run", "--resume", run_id, "--top", "1"])
+    assert resume.exit_code == 0 and "Model calls: 0" in resume.output
     clean = runner.invoke(cli_app, ["audit"])
     assert clean.exit_code == 0, clean.output
     person = db.scalars(select(Commenter).where(Commenter.rank == 1)).one()

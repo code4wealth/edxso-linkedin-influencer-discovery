@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     embedding_api_key: SecretStr = SecretStr("")
     embedding_model: str = ""
     llm_batch_size: PositiveInt = 5
+    llm_min_interval_seconds: float = Field(default=2.5, ge=0, allow_inf_nan=False)
     llm_use_response_format: bool = True
     llm_max_calls: PositiveInt | None = None
     explain_with_llm: bool = False

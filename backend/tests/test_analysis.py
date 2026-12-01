@@ -7,9 +7,11 @@ from sqlalchemy.orm import Session
 
 from app.config import PROJECT_ROOT, Settings
 from app.db.models import Commenter, LlmCacheEntry, Run
+from app.llm import client as llm_client
 from app.llm.client import LlmClient, LlmClientError
 from app.llm.prompts import ANCHORS, AnalysisInput, classification_prompt
 from app.pipeline.analysis import analyze_run
+from app.pipeline.orchestrator import run_pipeline
 from app.pipeline.ranking import rank_run
 from app.pipeline.runner import run_stages_1_to_3
 from app.providers.supplied_provider import SuppliedProvider
@@ -87,6 +89,7 @@ def model_run(db: Session) -> tuple[str, LlmClient, FakeModel]:
         embedding_api_key="fixture",
         embedding_model="embedding-fixture",
         llm_batch_size=5,
+        llm_min_interval_seconds=0,
         explain_with_llm=False,
     )
     return (
@@ -395,6 +398,54 @@ def test_transient_status_then_200(
     assert client.call_count == 2 and waits == [7]
 
 
+def test_chat_pacing_honors_retry_after_and_retries_connection_timeout(
+    db: Session, model_run: tuple[str, LlmClient, FakeModel], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id, original, fake = model_run
+    monkeypatch.setattr(llm_client, "_last_chat_started", None)
+    now = 0.0
+    starts: list[float] = []
+
+    def wait(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/embeddings"):
+            assert now == 0  # Embeddings do not wait for the chat interval.
+            return fake(request)
+        starts.append(now)
+        if len(starts) == 2:
+            return httpx.Response(429, headers={"Retry-After": "7"})
+        if len(starts) == 3:
+            raise httpx.ConnectTimeout("Mock connection timeout", request=request)
+        return fake(request)
+
+    settings = original.settings.model_copy(update={"llm_min_interval_seconds": 2.5})
+
+    def paced_client() -> LlmClient:
+        return LlmClient(
+            db,
+            run_id,
+            settings=settings,
+            transport=httpx.MockTransport(respond),
+            clock=lambda: now,
+            wait=wait,
+            jitter=lambda *_: 0,
+        )
+
+    first, second = paced_client(), paced_client()
+    assert first.classify({"id": AnalysisInput("First", (), ())})["id"] is not None
+    first.embed(["An embedding request"])
+    assert second.classify({"id": AnalysisInput("Second", (), ())})["id"] is not None
+    assert second.classify({"id": AnalysisInput("Third", (), ())})["id"] is not None
+    assert starts == [0, 2.5, 9.5, 13.5, 16]
+    second.deadline = now + 1
+    with pytest.raises(LlmClientError):
+        second.structured_chat("Return JSON.", "No time to pace", json.loads)
+    assert now == 16 and second.call_count == 4
+
+
 @pytest.mark.parametrize("suffix", ["", "/"])
 def test_gemini_omitted_zero_index_batch_cap_and_base_url(
     model_run: tuple[str, LlmClient, FakeModel],
@@ -558,3 +609,83 @@ def test_interrupted_chat_keeps_completed_people_and_retries_only_missing(
     assert analyze_run(db, run_id, recovered) == 0
     assert recovered.call_count == 9
     assert db.get(Run, run_id).config_json["analysis_quality"] == "full"
+
+
+def test_resume_retries_only_review_rows_even_with_a_cached_invalid_answer(db: Session) -> None:
+    url = "https://example.invalid/post/resume"
+    provider = SuppliedProvider(
+        {
+            "phrase": "K12 B2B Sales",
+            "posts": [{"url": url, "author_name": "Synthetic author", "snippet": "K12 B2B Sales"}],
+            "comments": [
+                {
+                    "post_url": url,
+                    "commenter_name": name,
+                    "headline": name,
+                    "comment_text": "Thanks",
+                }
+                for name in ("Already classified", "Retry candidate")
+            ],
+        }
+    )
+    settings = Settings(
+        _env_file=None,
+        llm_base_url="https://ai.example.invalid/v1",
+        llm_api_key="fixture",
+        llm_model="chat-fixture",
+        embedding_base_url="https://ai.example.invalid/v1",
+        embedding_api_key="fixture",
+        embedding_model="embedding-fixture",
+        llm_batch_size=1,
+        llm_min_interval_seconds=0,
+        explain_with_llm=False,
+    )
+    fake = FakeModel()
+    recovery_requests: list[str] = []
+
+    def initial(request: httpx.Request) -> httpx.Response:
+        fake.malformed = "Retry candidate" in request.content.decode()
+        return fake(request)
+
+    def recover(request: httpx.Request) -> httpx.Response:
+        messages = json.loads(request.content)["messages"]
+        recovery_requests.extend(
+            row["commenter_id"] for row in json.loads(messages[1]["content"].splitlines()[1])
+        )
+        fake.malformed = False
+        return fake(request)
+
+    first = run_pipeline(
+        db,
+        provider=provider,
+        posts_per_run=1,
+        client_factory=lambda session, run_id: LlmClient(
+            session, run_id, settings=settings, transport=httpx.MockTransport(initial)
+        ),
+    )
+    assert first.needs_review == 1
+    run_id = first.ingestion.run_id
+    retry_row = db.scalars(select(Commenter).where(Commenter.needs_review)).one()
+    retry_id, embedding_fit = retry_row.id, retry_row.signals_json["contrastive_similarity"]
+    classified = db.scalars(select(Commenter).where(~Commenter.needs_review)).one()
+    classified.uncertainty_notes = "Stored classification should survive resume."
+    db.commit()
+
+    def client(session: Session, run_id: str) -> LlmClient:
+        return LlmClient(
+            session,
+            run_id,
+            settings=settings.model_copy(update={"explain_with_llm": True}),
+            transport=httpx.MockTransport(recover),
+        )
+
+    result = run_pipeline(db, run_id=run_id, resume=True, client_factory=client)
+    assert (result.needs_review, result.model_calls) == (0, 1)
+    assert recovery_requests == [retry_id]
+    assert result.ingestion.run_id == run_id and result.ingestion.counts == first.ingestion.counts
+    assert (
+        not retry_row.needs_review
+        and retry_row.signals_json["contrastive_similarity"] == embedding_fit
+    )
+    assert classified.uncertainty_notes == "Stored classification should survive resume."
+    assert run_pipeline(db, run_id=run_id, resume=True, client_factory=client).model_calls == 0

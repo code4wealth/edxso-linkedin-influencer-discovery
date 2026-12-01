@@ -2,21 +2,21 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from threading import Lock
-from time import monotonic
 
-from sqlalchemy import update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.audit import database_has_contacts
 from app.config import get_settings
-from app.db.models import Run, utc_now
+from app.db.models import Commenter, Post, PostCommentLink, Run, utc_now
 from app.llm.client import LlmClient, LlmClientError, ModelHTTPError
-from app.pipeline.analysis import analyze_run
+from app.pipeline.analysis import REVIEW_WARNING_PREFIX, analyze_run
 from app.pipeline.ranking import rank_run
 from app.pipeline.runner import (
     DEFAULT_PHRASE,
     SOURCE_BY_MODE,
     STAGES,
+    RunCounts,
     RunSummary,
     normalize_phrase,
     run_stages_1_to_3,
@@ -97,6 +97,36 @@ def model_client(session: Session, run_id: str) -> LlmClient:
     return LlmClient(session, run_id)
 
 
+def _stored_ingestion(session: Session, run: Run) -> RunSummary:
+    posts, raw_comments = session.execute(
+        select(func.count(Post.id), func.coalesce(func.sum(Post.comments_retrieved), 0)).where(
+            Post.run_id == run.id
+        )
+    ).one()
+    people = session.execute(
+        select(Commenter.weak_identity, func.count(PostCommentLink.id))
+        .outerjoin(
+            PostCommentLink,
+            (PostCommentLink.run_id == Commenter.run_id)
+            & (PostCommentLink.commenter_id == Commenter.id),
+        )
+        .where(Commenter.run_id == run.id)
+        .group_by(Commenter.id)
+    ).all()
+    return RunSummary(
+        run.id,
+        RunCounts(
+            posts=posts,
+            raw_comments=raw_comments,
+            commenters=len(people),
+            links=sum(links for _, links in people),
+            merged_groups=sum(links > 1 for _, links in people),
+            weak_identities=sum(weak for weak, _ in people),
+        ),
+        [warning for warning in run.warnings_json if not warning.startswith(REVIEW_WARNING_PREFIX)],
+    )
+
+
 def run_pipeline(
     session: Session,
     *,
@@ -105,13 +135,26 @@ def run_pipeline(
     provider: DataProvider | None = None,
     posts_per_run: int | None = None,
     client_factory: ClientFactory | None = None,
+    resume: bool = False,
 ) -> PipelineResult:
     """Publish progress without committing data until all five stages succeed."""
-    if run_id is None:
-        provider = provider or get_provider()
-        run_id = create_run(session, phrase, provider.name, posts_per_run)
-    if not transition_run(session, run_id, "queued", "running"):
-        raise PipelineError("Run is not queued.")
+    if resume:
+        # Lock the snapshot for the transaction so readers keep seeing the last ranked version.
+        claim = (
+            update(Run)
+            .where(Run.id == run_id, Run.status == "completed", Run.stage == 5)
+            .values(status="completed")
+            .returning(Run.id)
+        )
+        if run_id is None or session.scalar(claim) is None:
+            session.rollback()
+            raise PipelineError("A completed ranked run is required to resume.")
+    else:
+        if run_id is None:
+            provider = provider or get_provider()
+            run_id = create_run(session, phrase, provider.name, posts_per_run)
+        if not transition_run(session, run_id, "queued", "running"):
+            raise PipelineError("Run is not queued.")
 
     stage = 1
     statuses = dict.fromkeys(PIPELINE_STAGES, "pending")
@@ -127,26 +170,38 @@ def run_pipeline(
     try:
         run = session.get(Run, run_id)
         assert run is not None  # Active runs cannot be purged.
-        summary = run_stages_1_to_3(
-            session,
-            provider=provider or get_provider(run.mode),
-            run_id=run_id,
-            commit=False,
-            progress=progress,
-        )
+        if resume:
+            summary = _stored_ingestion(session, run)
+            statuses.update(run.stage_statuses)
+        else:
+            summary = run_stages_1_to_3(
+                session,
+                provider=provider or get_provider(run.mode),
+                run_id=run_id,
+                commit=False,
+                progress=progress,
+            )
         progress(4, {"analysis": "running"})
         client = (client_factory or model_client)(session, run_id)
         if run.mode == "test":
-            client.deadline = monotonic() + 110
+            client.deadline = client.clock() + 110
             client.max_calls = min(client.max_calls or 59, 59)
-        reviews = analyze_run(session, run_id, client, commit=False)
+        reviews = analyze_run(session, run_id, client, resume=resume, commit=False)
         progress(5, {"analysis": "completed", "ranking": "running"})
-        rank_run(session, run_id, client=client, commit=False)
+        ranking_settings = (
+            client.settings.model_copy(update={"explain_with_llm": False}) if resume else None
+        )
+        rank_run(session, run_id, client=client, settings=ranking_settings, commit=False)
         if database_has_contacts(session, run_id):
             raise PipelineError("Run contains contact details outside the permitted fields.")
         statuses["ranking"] = "completed"
         run.stage_statuses = statuses.copy()
-        run.config_json = {**run.config_json, "token_usage": client.token_usage.copy()}
+        token_usage = client.token_usage.copy()
+        if resume and isinstance(previous_usage := run.config_json.get("token_usage"), dict):
+            token_usage = {
+                key: previous_usage.get(key, 0) + count for key, count in token_usage.items()
+            }
+        run.config_json = {**run.config_json, "token_usage": token_usage}
         run.finished_at = utc_now()
         session.commit()
         _log.info(
@@ -168,13 +223,14 @@ def run_pipeline(
             message = "Provider input is invalid or the provider is not configured."
         else:
             message = "Pipeline could not complete."
-        run = session.get(Run, run_id)
-        assert run is not None
-        statuses[PIPELINE_STAGES[stage - 1]] = "failed"
-        run.status, run.stage, run.stage_statuses = "failed", stage, statuses
-        run.finished_at = utc_now()
-        run.warnings_json = [message]
-        session.commit()
+        if not resume:
+            run = session.get(Run, run_id)
+            assert run is not None
+            statuses[PIPELINE_STAGES[stage - 1]] = "failed"
+            run.status, run.stage, run.stage_statuses = "failed", stage, statuses
+            run.finished_at = utc_now()
+            run.warnings_json = [message]
+            session.commit()
         _log.warning("run_id=%s failed_stage=%d", run_id, stage)
         raise PipelineError(message) from None
     finally:

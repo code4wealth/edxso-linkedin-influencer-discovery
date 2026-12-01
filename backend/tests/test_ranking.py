@@ -221,6 +221,7 @@ def test_optional_llm_selects_only_verified_evidence_or_falls_back(
         llm_base_url="https://ai.example.invalid/v1",
         llm_model="fake",
         llm_api_key="fixture",
+        llm_min_interval_seconds=0,
     )
 
     def respond(request: httpx.Request) -> httpx.Response:

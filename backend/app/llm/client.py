@@ -86,6 +86,7 @@ _NEEDS_REVIEW = "needs_review"
 _RETRYABLE = {429, 500, 502, 503, 504}
 _FENCE = re.compile(r"\A```(?:json)?\s*(.*?)\s*```\Z", re.IGNORECASE | re.DOTALL)
 _REQUEST_LOCK = Lock()
+_last_chat_started: float | None = None
 EMBEDDING_BATCH_LIMIT = 50
 _FINISH_REASONS = {"stop", "length", "content_filter", "tool_calls", "function_call"}
 _GROQ_GPT_OSS = {"openai/gpt-oss-20b", "openai/gpt-oss-120b"}
@@ -175,6 +176,7 @@ class LlmClient:
         settings: Settings | None = None,
         transport: httpx.BaseTransport | None = None,
         wait: Callable[[float], None] = sleep,
+        clock: Callable[[], float] = monotonic,
         jitter: Callable[[float, float], float] = uniform,
         max_calls: int | None = None,
     ) -> None:
@@ -183,6 +185,7 @@ class LlmClient:
         self.settings = settings or get_settings()
         self.transport = transport
         self.wait = wait
+        self.clock = clock
         self.jitter = jitter
         self.max_calls = max_calls if max_calls is not None else self.settings.llm_max_calls
         self.call_count = 0
@@ -231,10 +234,11 @@ class LlmClient:
         except ValueError:
             raise LlmClientError(f"Invalid or prohibited {prefix}_BASE_URL.") from None
 
-    def ensure_ready(self) -> None:
+    def ensure_ready(self, *, include_embeddings: bool = True) -> None:
         for service in self._chat_services():
             self._service(service)
-        self._service("embedding")
+        if include_embeddings:
+            self._service("embedding")
 
     def _key(self, service: Service, namespace: str, *data: object) -> str:
         if service == "llm":
@@ -274,12 +278,25 @@ class LlmClient:
                     self.token_usage[key] += value
 
     def _send(self, service: Service, data: dict[str, object]) -> httpx.Response:
+        global _last_chat_started
         with _REQUEST_LOCK:
-            remaining = self.deadline - monotonic() if self.deadline is not None else 60.0
-            if remaining <= 0:
-                raise ModelUnavailable("Model deadline exceeded.")
             if self.max_calls is not None and self.call_count >= self.max_calls:
                 raise ModelUnavailable("Model request budget exhausted.")
+            now = self.clock()
+            remaining = self.deadline - now if self.deadline is not None else 60.0
+            interval = self.settings.llm_min_interval_seconds
+            pace_chat = service != "embedding" and interval > 0
+            delay = 0.0
+            if pace_chat and _last_chat_started is not None:
+                delay = max(0.0, _last_chat_started + interval - now)
+            if self.deadline is not None and delay >= remaining:
+                raise ModelUnavailable("Model deadline exceeded.")
+            if delay:
+                self.wait(delay)
+                if self.deadline is not None:
+                    remaining = self.deadline - self.clock()
+                    if remaining <= 0:
+                        raise ModelUnavailable("Model deadline exceeded.")
             endpoint, key, model = self._service(service)
             self.call_count += 1
             with httpx.Client(
@@ -288,6 +305,8 @@ class LlmClient:
                 trust_env=False,
                 follow_redirects=False,
             ) as client:
+                if pace_chat:
+                    _last_chat_started = self.clock()
                 return client.post(
                     endpoint,
                     headers={"Authorization": f"Bearer {key}"},
@@ -299,12 +318,10 @@ class LlmClient:
             raise ModelUnavailable("Chat circuit is open for this run.")
         for attempt in range(6):
             status = None
-            timeout = False
             header = None
             try:
                 response = self._send(service, data)
             except httpx.RequestError as exc:
-                timeout = isinstance(exc, httpx.TimeoutException)
                 if service != "embedding":
                     self._chat_failure(None, exc)
                 error = ModelUnavailable(f"{service} connection failed.")
@@ -324,7 +341,7 @@ class LlmClient:
                     self._chat_failure(status, error)
                 header = response.headers.get("Retry-After")
             if service != "embedding":
-                outage = timeout or status is None or 500 <= status < 600
+                outage = status is None or 500 <= status < 600
                 self._failures[service] = self._failures.get(service, 0) + 1 if outage else 0
                 trip_after = 2 if service == "llm" and len(self._chat_services()) == 2 else 6
                 if self._failures[service] >= trip_after or status in {401, 403, 404}:
@@ -338,7 +355,9 @@ class LlmClient:
                 raise error
             base = _retry_delay(attempt, None)
             delay = max(_retry_delay(attempt, header), base + self.jitter(0, base / 4))
-            if attempt == 5 or (self.deadline is not None and monotonic() + delay >= self.deadline):
+            if attempt == 5 or (
+                self.deadline is not None and self.clock() + delay >= self.deadline
+            ):
                 if service != "embedding":
                     self._open_circuits.add(service)
                 raise error from None
@@ -448,7 +467,9 @@ class LlmClient:
                     completion_budget = 2 * _GROQ_COMPLETION_BUDGET
         raise InvalidModelOutput("Chat response failed structured validation twice.")
 
-    def classify(self, items: dict[str, AnalysisInput]) -> dict[str, CommenterAnalysis | None]:
+    def classify(
+        self, items: dict[str, AnalysisInput], *, retry_review: bool = False
+    ) -> dict[str, CommenterAnalysis | None]:
         keys = {
             i: self._key("llm", "classification-v1", SYSTEM_PROMPT, item.text())
             for i, item in items.items()
@@ -458,13 +479,18 @@ class LlmClient:
         for identifier, key in keys.items():
             if key in missing or key in parsed:
                 continue
-            cached = self._cached(key)
-            if cached is None:
+            entry = self.session.get(LlmCacheEntry, (self.run_id, key))
+            if entry is None:
                 missing[key] = identifier
-            elif cached == _NEEDS_REVIEW:
-                parsed[key] = None
+            elif entry.payload == _NEEDS_REVIEW:
+                if retry_review:
+                    self.session.delete(entry)
+                    self.session.flush()
+                    missing[key] = identifier
+                else:
+                    parsed[key] = None
             else:
-                parsed[key] = CommenterAnalysis.model_validate(cached)
+                parsed[key] = CommenterAnalysis.model_validate(entry.payload)
 
         if missing:
             batch = {identifier: items[identifier] for identifier in missing.values()}

@@ -64,6 +64,7 @@ def fake_services(db: Session, monkeypatch: pytest.MonkeyPatch) -> Iterator[None
         embedding_api_key="fixture",
         embedding_model="fake",
         llm_batch_size=5,
+        llm_min_interval_seconds=0,
         explain_with_llm=False,
     )
 
