@@ -11,6 +11,7 @@ from app.schemas.provider import CommentRecord, PostRecord, ProviderResult
 
 type Row = tuple[str, object]
 _COMMENTS_REQUIRED = "comments required; this tool never fetches comments itself"
+_TEST_DATA_IN_SUPPLIED = "Labeled synthetic data must use test mode."
 
 
 def _csv_rows(path: Path) -> list[Row]:
@@ -78,6 +79,8 @@ class SuppliedProvider(DataProvider):
                 raise ProviderDataError("Unable to read supplied JSON.") from None
         if not isinstance(source, dict) or not isinstance(source.get("posts"), list):
             raise ProviderDataError("Supplied data requires a posts array.")
+        if source.get("data_source") == "LABELED_TEST_DATASET":
+            raise ProviderDataError(_TEST_DATA_IN_SUPPLIED)
         if not isinstance(source.get("comments"), list) or not source["comments"]:
             raise ProviderDataError(_COMMENTS_REQUIRED)
         if not isinstance(source.get("phrase"), str) or not source["phrase"].strip():
@@ -96,6 +99,8 @@ class SuppliedProvider(DataProvider):
         known = set()
         for location, raw in post_rows:
             post = validate_record(PostRecord, raw, location)
+            if post.data_source == "LABELED_TEST_DATASET":
+                raise ProviderDataError(_TEST_DATA_IN_SUPPLIED)
             if post.url in known:
                 raise ProviderDataError(f"{location}.url: duplicate post URL.")
             known.add(post.url)
@@ -105,6 +110,8 @@ class SuppliedProvider(DataProvider):
             if not isinstance(raw, dict):
                 raise ProviderDataError(f"{location}: expected a comment object.")
             comment, count = parse_comment(raw, location)
+            if comment.data_source == "LABELED_TEST_DATASET":
+                raise ProviderDataError(_TEST_DATA_IN_SUPPLIED)
             if comment.post_url not in known:
                 raise ProviderDataError(f"{location}.post_url: no matching supplied post.")
             comments.append((comment, count))

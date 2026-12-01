@@ -52,6 +52,7 @@ def test_api_explicit_paths_and_waiting_upload() -> None:
         assert client.post(f"{path}/supplied", json=supplied_data()).status_code == 409
         detail = client.get(path).json()
         assert detail["data_source"] == "SUPPLIED" and detail["status"] == "completed"
+        assert detail["config"]["supplied_input"] == "payload"
         assert list(detail["stage_statuses"].values()) == ["completed"] * 5
         post = client.get(f"{path}/posts").json()[0]
         assert post["comments_retrieved"] == 1 and post["expected_comment_count"] is None
@@ -85,7 +86,9 @@ def test_workbench_discovery_and_export_with_configured_file(
         created = client.post("/api/discover", json=request)
         assert created.status_code == 202
         path = f"/api/runs/{created.json()['run_id']}"
-        assert client.get(path).json()["status"] == "completed"
+        detail = client.get(path).json()
+        assert detail["status"] == "completed"
+        assert detail["config"]["supplied_input"] == "configured_file"
         assert client.get(f"{path}/posts").json()[0]["author_headline"] == "School Director"
         for output in ("csv", "json"):
             download = client.get(f"{path}/export", params={"format": output})
@@ -93,6 +96,18 @@ def test_workbench_discovery_and_export_with_configured_file(
             assert download.status_code == 200
             assert download.headers["Content-Disposition"] == legacy.headers["Content-Disposition"]
             assert download.content == legacy.content
+
+
+def test_supplied_adapter_rejects_explicit_test_provenance() -> None:
+    from app.providers.base import ProviderDataError
+    from app.providers.supplied_provider import SuppliedProvider
+
+    for mark in ("dataset", "post", "comment"):
+        source = {"phrase": "K12 B2B Sales", **supplied_data()}
+        record = source if mark == "dataset" else source[f"{mark}s"][0]
+        record["data_source"] = "LABELED_TEST_DATASET"
+        with pytest.raises(ProviderDataError, match="Labeled synthetic data must use test mode"):
+            SuppliedProvider(source).discover_posts("K12 B2B Sales")
 
 
 def test_pipeline_atomic_failure_and_no_payload_leak(

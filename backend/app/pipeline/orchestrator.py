@@ -59,10 +59,14 @@ def create_run(
     posts_per_run: int | None = None,
     *,
     awaiting_data: bool = False,
+    use_configured_supplied_file: bool | None = None,
 ) -> str:
     limit = posts_per_run if posts_per_run is not None else get_settings().posts_per_run
     if mode not in SOURCE_BY_MODE or limit < 1:
         raise ValueError("Invalid data mode or post limit.")
+    config: dict[str, object] = {"posts_per_run": limit}
+    if mode == "supplied" and use_configured_supplied_file is not None:
+        config["supplied_input"] = "configured_file" if use_configured_supplied_file else "payload"
     row = Run(
         phrase=normalize_phrase(phrase),
         mode=mode,
@@ -70,7 +74,7 @@ def create_run(
         status="awaiting_data" if awaiting_data else "queued",
         stage=1,
         stage_statuses=dict.fromkeys(PIPELINE_STAGES, "pending"),
-        config_json={"posts_per_run": limit},
+        config_json=config,
     )
     session.add(row)
     session.flush()

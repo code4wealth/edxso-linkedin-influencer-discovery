@@ -95,7 +95,12 @@ def start(request: RunRequest, db: Db, jobs: BackgroundTasks) -> dict[str, str]:
         if not provider.is_configured():
             raise HTTPException(400, "Provider is not configured for this mode.")
     run_id = create_run(
-        db, request.phrase, request.mode, request.posts_per_run, awaiting_data=waiting
+        db,
+        request.phrase,
+        request.mode,
+        request.posts_per_run,
+        awaiting_data=waiting,
+        use_configured_supplied_file=configured_file,
     )
     if provider is not None:
         jobs.add_task(_work, run_id, provider)
