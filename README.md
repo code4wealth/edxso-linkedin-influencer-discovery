@@ -96,7 +96,7 @@ erDiagram
 
 ## Limitations and deliverables
 
-**Latest live synthetic check:** Groq chat with Gemini embeddings produced 5 posts, 50 commenters, and 76 comment links in 112.10 seconds using 18 of 30 allowed model calls. It classified 40/50 (19 populated roles, no named organisations or locations); 10 need review after rate limits and a connection timeout. The advisor ranked #4, the keyword-stuffed vendor #43, and the furniture technician #37. The rerun did not meet the 45/50 acceptance gate. See the [technical note](TECHNICAL_NOTE.md) for the earlier passing synthetic run and the evidence review. Neither run used real LinkedIn data.
+**Latest live synthetic check:** Resuming the prior 50-commenter run classified all 10 review rows in two Groq calls. The same run now has 50 classified rows (24 populated roles, no named organisations or locations). The advisor ranked #4, the keyword-stuffed vendor #49, and the furniture technician #38. This meets the synthetic coverage and ranking gates. Forty classifications were carried forward; only the 10 retried rows used the stricter prompt. See the [technical note](TECHNICAL_NOTE.md) for the earlier live results and evidence review.
 
 Coverage depends on the authorized input. Reported counts expose gaps but cannot recover missing comments. Scores estimate relevance, not verified roles or influence. Check `needs_review` results before using them. Regex redaction is not anonymization. Local SQLite and in-process background tasks are not a durable multi-user service; schedule purge externally if you need automatic retention enforcement.
 

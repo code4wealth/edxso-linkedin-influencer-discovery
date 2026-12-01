@@ -14,12 +14,6 @@ from app.pipeline.analysis import analysis_inputs, run_commenters
 from app.schemas.analysis import Evidence
 
 REACH_WEIGHTS = (0.0, 0.4, 0.75, 1.0)
-_NON_MATCH_DETAILS = {
-    "unrelated_work": "describes work outside education, not a K–12 role",
-    "general_participation": "shows participation, not responsibility for school decisions",
-    "school_adjacent": "describes education-adjacent work, not a demonstrated target school role",
-    "keywords_without_role": "uses topic keywords without identifying a school-ecosystem role",
-}
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,65 +87,24 @@ def _evidence_options(row: Commenter, item: AnalysisInput) -> list[Evidence]:
 
 
 def _explanation(
-    row: Commenter,
     score: ScoreComponents,
     evidence: Evidence | None,
-    headline: Evidence | None,
     distinct_posts: int,
     post_count: int,
+    *,
+    needs_review: bool,
 ) -> str:
     citation = (
         f"{evidence.field} evidence: “{evidence.quote}”" if evidence else "no usable text evidence"
     )
-    if row.needs_review:
+    engagement = f"They commented on {distinct_posts} of {post_count} posts."
+    if needs_review:
         return (
             "Classification was unavailable (needs review); the provisional score uses only "
-            f"embeddings and repeat engagement ({citation}). "
-            f"They commented on {distinct_posts} of {post_count} posts."
+            f"embeddings and repeat engagement ({citation}). {engagement}"
         )
-    engagement = f"They commented on {distinct_posts} of {post_count} posts"
-    if row.persona_label == "other":
-        source = headline or evidence
-        reason = row.signals_json.get("non_match_reason")
-        detail = _NON_MATCH_DETAILS.get(reason) if headline and isinstance(reason, str) else None
-        if source:
-            label = "The headline" if headline else "The available comment excerpt"
-            detail = (
-                detail or "does not establish a school leadership, advisory, or purchasing role"
-            )
-            summary = f"{label} “{source.quote}” {detail}."
-        else:
-            summary = "No usable headline or comment establishes a school-ecosystem role."
-        if score.multi_school_reach:
-            context = f"with {score.multi_school_reach:g} points for multi-school reach"
-        elif score.engagement_depth:
-            context = f"with {score.engagement_depth:g} engagement points but no reach points"
-        else:
-            context = "with no points for engagement or multi-school reach"
-        return f"{summary} {engagement}, {context}."
-    details = [
-        f"{label}: “{value}”"
-        for label, value in (("role", row.role), ("organization", row.organization))
-        if value and evidence and value.casefold() in evidence.quote.casefold()
-    ]
-    persona = (row.persona_label or "other").replace("_", " ")
-    if details:
-        persona += f" ({', '.join(details)})"
     component, points = score.strongest()
-    headline_context = (
-        f"; profile headline: “{headline.quote}”"
-        if headline and (not evidence or evidence.field != "headline")
-        else ""
-    )
-    reach_context = (
-        "; the supplied text did not establish multi-school reach"
-        if not row.multi_school_level
-        else ""
-    )
-    return (
-        f"Persona: {persona}; top score component: {component} ({points:.2f} points); "
-        f"{citation}{headline_context}. {engagement}{reach_context}."
-    )
+    return f"Top score component: {component} ({points:.2f} points); {citation}. {engagement}"
 
 
 def rank_run(
@@ -221,12 +174,11 @@ def rank_run(
             row.engagement_depth = score.engagement_depth
             row.total_score = score.total
             row.explanation = _explanation(
-                row,
                 score,
                 evidence,
-                _excerpt("headline", inputs[row.id].headline),
                 engaged,
                 post_count,
+                needs_review=row.needs_review,
             )
 
         people.sort(

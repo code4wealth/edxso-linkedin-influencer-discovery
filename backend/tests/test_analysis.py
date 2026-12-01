@@ -233,6 +233,74 @@ def test_positive_persona_requires_verified_quote(
 
 
 @pytest.mark.parametrize(
+    ("headline", "excerpt", "persona", "confidence", "instruction"),
+    [
+        (
+            "Learning engagement specialist",
+            "I sent the agenda yesterday.",
+            "other",
+            0.15,
+            "A job title that merely sounds education-related is insufficient.",
+        ),
+        (
+            "Regional programs liaison",
+            "I organize partnership roundtables for district superintendents.",
+            "decision_maker_connector",
+            0.9,
+            "when advising them or leading schools is not stated",
+        ),
+        (
+            "Independent practice lead",
+            "I advise school boards on how to choose a literacy curriculum.",
+            "consultant_advisor",
+            0.9,
+            "only for stated guidance or recommendations to school leaders or teams",
+        ),
+    ],
+)
+def test_persona_prompt_contract_with_synthetic_examples(
+    model_run: tuple[str, LlmClient, FakeModel],
+    headline: str,
+    excerpt: str,
+    persona: str,
+    confidence: float,
+    instruction: str,
+) -> None:
+    _, client, fake = model_run
+    quote = {"field": "headline", "quote": headline}
+    if persona != "other":
+        quote = {"field": "comment", "quote": excerpt}
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        system, user = (message["content"] for message in json.loads(request.content)["messages"])
+        assert "an exact quote that explicitly establishes that function" in system
+        assert "Choose decision_maker_connector for explicit partnerships" in system
+        assert "use other with low role_confidence and low llm_persona_score" in system
+        assert instruction in system
+        [item] = json.loads(user.splitlines()[1])
+        assert item == {
+            "commenter_id": "synthetic",
+            "headline": headline,
+            "comments": [excerpt],
+            "posts": ["School procurement seminar"],
+        }
+        payload = fake(request).json()
+        message = payload["choices"][0]["message"]
+        [result] = json.loads(message["content"])
+        result.update(persona_label=persona, evidence=[quote], role_confidence=confidence)
+        message["content"] = json.dumps([result])
+        return httpx.Response(200, json=payload)
+
+    client.transport = httpx.MockTransport(respond)
+    result = client.classify(
+        {"synthetic": AnalysisInput(headline, (excerpt,), ("School procurement seminar",))}
+    )["synthetic"]
+    assert result is not None and result.persona_label == persona
+    assert result.role_confidence == confidence
+    assert [evidence.model_dump() for evidence in result.evidence] == [quote]
+
+
+@pytest.mark.parametrize(
     ("finish", "content", "error_type"),
     [
         ("length", '{"valid": true}', "TruncatedChatOutput"),

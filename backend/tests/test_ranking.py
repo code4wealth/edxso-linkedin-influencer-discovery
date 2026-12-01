@@ -176,36 +176,48 @@ def test_explanations_filter_unsupported_evidence_and_facts(
     assert f"comment evidence: “{SAMPLE_EXCERPT}”" in alpha.explanation
     assert f"headline evidence: “{SAMPLE_HEADLINE}”" not in alpha.explanation
     assert PHRASE not in alpha.explanation
-    assert "school director owner" in alpha.explanation and "persona fit" in alpha.explanation
+    assert "school director owner" not in alpha.explanation and "persona fit" in alpha.explanation
     assert "role: “Campus Director”" not in alpha.explanation
     assert "organization: “Fixture Network”" not in alpha.explanation
-    assert f"profile headline: “{SAMPLE_HEADLINE}”" in alpha.explanation
     assert beta.persona_fit == 20 and beta.multi_school_reach == 0
     assert "needs review" in beta.explanation and "comment evidence" in beta.explanation
     assert "Invented Network" not in beta.explanation
     alpha.evidence_json = {"evidence": [{"field": "headline", "quote": SAMPLE_HEADLINE}]}
     rank_run(db, run_id, settings=Settings(_env_file=None, explain_with_llm=False))
-    assert "role: “Campus Director”" in alpha.explanation and "Fixture Network" in alpha.explanation
+    assert f"headline evidence: “{SAMPLE_HEADLINE}”" in alpha.explanation
 
 
-def test_other_explanation_prefers_real_headline_and_explains_the_non_match(
-    db: Session, ranking_run: tuple[str, dict[str, Commenter]]
+@pytest.mark.parametrize(
+    ("reason", "unsupported_inference"),
+    [
+        ("unrelated_work", "outside education"),
+        ("general_participation", "shows participation"),
+        ("school_adjacent", "education-adjacent"),
+        ("keywords_without_role", "uses topic keywords"),
+    ],
+)
+def test_other_explanation_does_not_promote_legacy_reason_to_fact(
+    db: Session,
+    ranking_run: tuple[str, dict[str, Commenter]],
+    reason: str,
+    unsupported_inference: str,
 ) -> None:
     run_id, people = ranking_run
     alpha, beta = people["Alpha"], people["Beta"]
-    alpha.headline = "Commercial freight dispatcher"
+    alpha.headline = "Inventory scheduler"
     alpha.persona_label = "other"
     alpha.multi_school_level = 0
-    alpha.signals_json = {"non_match_reason": "unrelated_work"}
-    beta.signals_json = {"non_match_reason": "unrelated_work"}  # No headline to interpret.
+    alpha.signals_json = {"non_match_reason": reason}
+    alpha.evidence_json = {"evidence": [{"field": "headline", "quote": alpha.headline}]}
+    beta.signals_json = {"non_match_reason": reason}
     rank_run(db, run_id, settings=Settings(_env_file=None, explain_with_llm=False))
-    assert "“Commercial freight dispatcher” describes work outside education" in alpha.explanation
-    assert SAMPLE_EXCERPT not in alpha.explanation
-    assert "“Shared a useful example” does not establish" in beta.explanation or (
-        "“Another comment” does not establish" in beta.explanation
+    assert alpha.explanation == (
+        "Top score component: persona fit (12.00 points); "
+        "headline evidence: “Inventory scheduler”. They commented on 1 of 2 posts."
     )
-    assert "outside education" not in beta.explanation
-    assert "commented on 1 of 2 posts" in alpha.explanation
+    assert SAMPLE_EXCERPT not in alpha.explanation
+    assert "comment evidence:" in beta.explanation
+    assert unsupported_inference not in alpha.explanation + beta.explanation
 
 
 @pytest.mark.parametrize("invented", [False, True])
