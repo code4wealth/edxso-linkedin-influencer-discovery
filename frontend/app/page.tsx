@@ -1,61 +1,73 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
-import { motion, useReducedMotion } from "framer-motion";
-import { ArrowDownToLine, ArrowRight, ChevronDown, FileJson, Files, Fingerprint, Network, Search, ShieldCheck } from "lucide-react";
-import { httpsUrl, request, runPath, sourceFor, type Mode, type Person, type Post, type Provider, type Run, type Source } from "./api-client";
-import { Downloads, Workbench } from "./workbench";
+import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { AnimatePresence, motion } from "framer-motion";
+import { Activity, ArrowDownToLine, ArrowRight, BookOpenCheck, ChartNoAxesCombined, ChevronDown, Database, FileJson, Files, Fingerprint, History, Menu, Moon, Network, PanelLeftClose, PanelLeftOpen, Play, Search, ShieldCheck, Sparkles, Sun, Users, X } from "lucide-react";
+import { httpsUrl, request, runPath, runSource, type Mode, type Person, type Post, type Provider, type Run, type SourceLabel } from "./api-client";
+import { emptyFilters, matchesFilters, useReducedMotion, type Filters } from "./discovery";
+import { HeroBannerHeader } from "./HeroBannerHeader";
+import { InfluencerTraceabilityDrawer } from "./InfluencerTraceabilityDrawer";
+import { Downloads, QuickRefine, Workbench } from "./workbench";
+import { PipelineInspector, SideDrawer, StageLog } from "./workflow";
 
 const phrases = ["K12 B2B Sales", "School ERP Adoption", "K12 Franchise"];
 const modes = [
-  { id: "curated", label: "Real Curated Data", mode: "supplied", help: "Use the authorised dataset configured on the backend." },
-  { id: "inline", label: "Supplied URLs", mode: "supplied", help: "Supply post and comment records with their source URLs." },
-  { id: "test", label: "Labeled Test Dataset", mode: "test", help: "Synthetic records for testing. No real LinkedIn data." },
-  { id: "api", label: "Compliant API", mode: "api", help: "Search through a configured, licensed data provider." },
+  { id: "curated", label: "Real Curated CSV", mode: "supplied", source: "REAL_CURATED_DATASET", help: "Use the configured CSV or JSON file. Supply only authorized records." },
+  { id: "inline", label: "Supplied URLs / JSON", mode: "supplied", source: "SUPPLIED_URLS", help: "Add post and comment records with their source URLs." },
+  { id: "test", label: "Labeled Test Dataset", mode: "test", source: "LABELED_TEST_DATASET", help: "Synthetic records for testing. No real LinkedIn data." },
+  { id: "api", label: "Compliant API", mode: "api", source: "COMPLIANT_API", help: "Use the configured provider API. The operator is responsible for data authorization." },
 ] as const;
-const sourceLabels: Record<Source, string> = {
+const sourceLabels: Record<SourceLabel, string> = {
   LABELED_TEST_DATASET: "Synthetic test data · not real LinkedIn data",
-  SUPPLIED: "Authorised user-supplied data",
-  API: "Licensed provider data",
+  REAL_CURATED_DATASET: "Operator-configured supplied file",
+  SUPPLIED_URLS: "User-supplied posts and comments",
+  SUPPLIED: "Supplied data · original input method not recorded",
+  COMPLIANT_API: "Configured provider API · results reflect what the provider supplies",
 };
-const steps = [
-  { icon: Search, title: "Input a search phrase", text: "Choose a K–12 topic and an authorised source. Discovery selects the most recent matching posts available there." },
-  { icon: Network, title: "Extract and deduplicate", text: "Each person appears once, with a link back to every source post they commented on." },
-  { icon: Fingerprint, title: "Rank by context and export", text: "Compare persona fit, school reach, and engagement. Export scores with the evidence behind them." },
+const smartViews = [
+  { id: "all", label: "All discovered leads", icon: Users, filters: {} },
+  { id: "high", label: "High-fit school leaders (80+)", icon: Fingerprint, filters: { min: 80, classified: true } },
+  { id: "multi", label: "Multi-post engagers (2+)", icon: Network, filters: { multi: true } },
+  { id: "consultants", label: "Consultants & advisors", icon: BookOpenCheck, filters: { persona: "consultants" } },
+  { id: "leaders", label: "Principals, directors & trustees", icon: Users, filters: { persona: "school-leaders" } },
 ];
+const dock = [
+  { label: "Phrase input", icon: Search, target: "setup-cards" },
+  { label: "Source posts", icon: Files, target: "source-posts" },
+  { label: "Deduplicated commenters", icon: Users, target: "commenter-kpi" },
+  { label: "AI persona analysis", icon: Fingerprint, target: "persona-cluster" },
+  { label: "Ranked leads", icon: ChartNoAxesCombined, target: "ranked" },
+  { label: "CSV/JSON export", icon: ArrowDownToLine, target: "schema" },
+];
+type Drawer = { kind: "profile"; personId: string; postId?: string; fromPipeline?: boolean } | { kind: "pipeline" | "supplied" };
+const emptyDraft = { file: null as File | null, pasted: "", urls: "" };
+
+function subscribeToTheme(onChange: () => void) {
+  window.addEventListener("storage", onChange);
+  window.addEventListener("edxso-theme", onChange);
+  return () => {
+    window.removeEventListener("storage", onChange);
+    window.removeEventListener("edxso-theme", onChange);
+  };
+}
+
+const getDarkMode = () => window.localStorage.getItem("edxso-theme") === "dark";
 
 function Brand() {
   return <a href="#top" className="brand" aria-label="EDXSO School Influencer Discovery home">
     <span className="brand-mark"><svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M6 10.5 16 5l10 5.5L16 16 6 10.5Z" fill="currentColor" /><path d="m6 16 10 5.5L26 16M6 21.5 16 27l10-5.5" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" /></svg></span>
-    <span><b>EDXSO</b><small>School Influencer Discovery</small></span>
+    <span><b>EDXSO AlignIQ</b><small>School Influencer Discovery</small></span>
   </a>;
 }
 
-function ResearchGraphic() {
-  return <div className="research-graphic" aria-hidden="true" data-visual>
-    <div className="graphic-title"><span>EDXSO / RESEARCH MAP</span><span>01—06</span></div>
-    <svg viewBox="0 0 420 345" fill="none" preserveAspectRatio="xMidYMid slice">
-      <defs><radialGradient id="map-glow"><stop stopColor="#5ef0cb" stopOpacity=".32" /><stop offset="1" stopColor="#5ef0cb" stopOpacity="0" /></radialGradient></defs>
-      <ellipse cx="255" cy="185" rx="150" ry="130" fill="url(#map-glow)" />
-      <g stroke="#8cf5d5" strokeOpacity=".24" transform="rotate(-24 223 177)">
-        <ellipse cx="223" cy="177" rx="174" ry="112" /><ellipse cx="223" cy="177" rx="147" ry="94" />
-        <ellipse cx="223" cy="177" rx="119" ry="75" /><ellipse cx="223" cy="177" rx="91" ry="57" />
-        <ellipse cx="223" cy="177" rx="62" ry="40" />
-      </g>
-      <g stroke="#a9f9e2" strokeWidth="1.4"><path d="M102 112h53l68 65 77-71h37M223 177l46 65h58" /><circle cx="223" cy="177" r="30" strokeOpacity=".6" /></g>
-      <g fill="#cefdf0"><circle cx="155" cy="112" r="4" /><circle cx="300" cy="106" r="4" /><circle cx="269" cy="242" r="4" /></g>
-      <rect x="207" y="161" width="32" height="32" rx="8" fill="#c3f9dd" /><path d="m215 177 8-5 8 5-8 5-8-5Zm1 5 7 4 7-4" stroke="#12453b" strokeWidth="1.4" strokeLinejoin="round" />
-      <g className="graphic-label"><text x="71" y="103">POSTS</text><text x="308" y="96">PEOPLE</text><text x="281" y="232">EVIDENCE</text></g>
-    </svg>
-    <div className="graphic-footer"><span><i /> SOURCE TRACEABILITY</span><span>EDUCATION INTELLIGENCE</span></div>
-  </div>;
-}
-
 function suppliedPayload(text: string, urls: string, phrase: string) {
-  let data: { posts?: unknown; comments?: unknown } | null;
+  let data: { posts?: unknown; comments?: unknown; data_source?: unknown } | null;
   try { data = JSON.parse(text); } catch { throw new Error("Choose a JSON file or paste valid JSON with posts and comments arrays."); }
   if (!Array.isArray(data?.posts) || !data.posts.length || !Array.isArray(data.comments) || !data.comments.length) {
     throw new Error("Supplied JSON needs non-empty posts and comments arrays. URLs alone cannot provide comments.");
+  }
+  if (data.data_source === "LABELED_TEST_DATASET" || [...data.posts, ...data.comments].some(record => record?.data_source === "LABELED_TEST_DATASET")) {
+    throw new Error("Labeled synthetic data must use Labeled Test Dataset mode.");
   }
   const requested = urls.split(/\s+/).filter(Boolean);
   if (!requested.length) return { phrase, posts: data.posts, comments: data.comments };
@@ -71,29 +83,70 @@ function suppliedPayload(text: string, urls: string, phrase: string) {
 }
 
 export default function Home() {
+  const searchRef = useRef<HTMLInputElement>(null);
   const [phrase, setPhrase] = useState(phrases[0]);
   const [modeId, setModeId] = useState<(typeof modes)[number]["id"]>("test");
   const [providerOptions, setProviderOptions] = useState<Provider[]>([]);
   const [history, setHistory] = useState<Run[]>([]);
-  const [active, setActive] = useState<{ id: string; source?: Source } | null>(null);
+  const [active, setActive] = useState<{ id: string; source?: SourceLabel } | null>(null);
   const [run, setRun] = useState<Run | null>(null);
   const [results, setResults] = useState<{ posts: Post[]; people: Person[] } | null>(null);
-  const [pasted, setPasted] = useState("");
-  const [urls, setUrls] = useState("");
-  const [file, setFile] = useState<File | null>(null);
+  const [newDraft, setNewDraft] = useState(emptyDraft);
+  const [waitingDraft, setWaitingDraft] = useState(emptyDraft);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<{ message: string; runId?: string } | null>(null);
   const [connectionError, setConnectionError] = useState("");
   const [runError, setRunError] = useState("");
   const [retry, setRetry] = useState(0);
+  const [filters, setFilters] = useState(emptyFilters);
+  const [activeNav, setActiveNav] = useState("home");
+  const darkMode = useSyncExternalStore(subscribeToTheme, getDarkMode, () => false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [drawer, setDrawer] = useState<Drawer | null>(null);
+  const drawerTrigger = useRef<HTMLElement>(null);
+  const navButton = useRef<HTMLButtonElement>(null);
+  const navCloseButton = useRef<HTMLButtonElement>(null);
   const reduced = useReducedMotion();
   const selected = modes.find(item => item.id === modeId)!;
-  const source = run?.data_source ?? active?.source ?? sourceFor[selected.mode];
+  const source = run ? runSource(run) : active?.source ?? selected.source;
   const waiting = run?.status === "awaiting_data";
   const finished = run?.status === "completed" || run?.status === "failed";
   const loading = busy || (!!active && !runError && !waiting && (!finished || (run?.status === "completed" && !results)));
   const unavailable = modeId !== "inline" && providerOptions.some(provider => provider.mode === selected.mode && !provider.configured);
   const pending = busy || (!!active && (!run ? !runError : run.status === "queued" || run.status === "running"));
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k" && !document.querySelector("dialog[open]")) {
+        event.preventDefault();
+        setMobileNavOpen(false);
+        requestAnimationFrame(() => searchRef.current?.focus());
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    navCloseButton.current?.focus();
+    const mobile = window.matchMedia("(max-width: 850px)");
+    function onResize(event: MediaQueryListEvent) {
+      if (!event.matches) setMobileNavOpen(false);
+    }
+    function escape(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      setMobileNavOpen(false);
+      requestAnimationFrame(() => navButton.current?.focus());
+    }
+    mobile.addEventListener("change", onResize);
+    window.addEventListener("keydown", escape);
+    return () => {
+      mobile.removeEventListener("change", onResize);
+      window.removeEventListener("keydown", escape);
+    };
+  }, [mobileNavOpen]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -103,7 +156,7 @@ export default function Home() {
       if (runs.status === "fulfilled") {
         setHistory(runs.value);
         const latest = runs.value[0];
-        if (latest) setActive(previous => previous ?? { id: latest.id, source: latest.data_source });
+        if (latest) setActive(previous => previous ?? { id: latest.id, source: runSource(latest) });
       }
       if (providers.status === "fulfilled") setProviderOptions(providers.value);
       setConnectionError(runs.status === "rejected" || providers.status === "rejected" ? "Could not load run history or source availability. Check the API connection." : "");
@@ -137,87 +190,222 @@ export default function Home() {
     return () => { controller.abort(); clearTimeout(timer); };
   }, [active, retry]);
 
-  function selectRun(id: string, dataSource?: Source) {
+  function selectRun(id: string, dataSource?: SourceLabel) {
+    const saved = history.find(item => item.id === id);
     setRun(null);
     setResults(null);
     setRunError("");
-    setActive(id ? { id, source: dataSource ?? history.find(item => item.id === id)?.data_source } : null);
+    setFilters(emptyFilters);
+    setDrawer(null);
+    setWaitingDraft(emptyDraft);
+    setActiveNav("home");
+    setActive(id ? { id, source: dataSource ?? (saved ? runSource(saved) : undefined) } : null);
   }
 
-  async function submit(event: FormEvent<HTMLFormElement>, awaitingId?: string) {
-    event.preventDefault();
+  function scrollTo(id: string) {
+    setMobileNavOpen(false);
+    document.getElementById(id)?.scrollIntoView({
+      behavior: reduced ? "instant" : "smooth",
+      block: "start",
+    });
+  }
+
+  function navigateToSetup(focus = false) {
+    scrollTo("setup-cards");
+    if (focus) requestAnimationFrame(() => document.getElementById("phrase-input")?.focus({ preventScroll: true }));
+  }
+
+  function openDrawer(view: Drawer, trigger: HTMLElement) {
+    if (!drawer) {
+      drawerTrigger.current = mobileNavOpen ? navButton.current : trigger;
+      if (!mobileNavOpen) trigger.focus({ preventScroll: true });
+    }
+    setMobileNavOpen(false);
+    setDrawer(view);
+  }
+
+  function openPerson(person: Person, trigger: HTMLElement, postId?: string) {
+    openDrawer({ kind: "profile", personId: person.id, postId, fromPipeline: drawer?.kind === "pipeline" }, trigger);
+  }
+
+  function updateFilters(next: Partial<Filters>) {
+    setFilters(previous => ({ ...previous, ...next }));
+    setActiveNav("ranked");
+  }
+
+  function toggleTheme() {
+    window.localStorage.setItem("edxso-theme", darkMode ? "light" : "dark");
+    window.dispatchEvent(new Event("edxso-theme"));
+  }
+
+  async function startDiscovery(awaitingId?: string, nextPhrase?: string) {
     setFormError(null);
     setBusy(true);
     try {
-      const topic = (awaitingId ? run?.phrase ?? phrase : phrase).trim().replace(/\s+/g, " ");
+      const topic = (awaitingId ? run?.phrase ?? phrase : nextPhrase ?? phrase).trim().replace(/\s+/g, " ");
       if ([...topic].length < 3 || [...topic].length > 120) throw new Error("Enter a search phrase of 3–120 characters.");
       const inline = Boolean(awaitingId) || modeId === "inline";
+      const { pasted, file, urls } = awaitingId ? waitingDraft : newDraft;
       const payload = inline ? suppliedPayload(pasted.trim() || (file ? await file.text() : ""), urls, topic) : undefined;
       const mode: Mode = awaitingId ? "supplied" : selected.mode;
       const created = await request<{ run_id: string }>(awaitingId ? `${runPath(awaitingId)}/supplied` : "/api/discover", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(awaitingId ? payload : { phrase: topic, mode, supplied_data: payload, use_configured_supplied_file: modeId === "curated" }),
       });
-      selectRun(created.run_id, sourceFor[mode]);
-      setFile(null); setPasted(""); setUrls("");
-      document.getElementById("workflow")?.scrollIntoView({ behavior: reduced ? "instant" : "smooth" });
+      selectRun(created.run_id, awaitingId ? "SUPPLIED_URLS" : selected.source);
+      if (!awaitingId) setNewDraft(emptyDraft);
     } catch (error) {
       const message = error instanceof TypeError ? "Could not reach the discovery API. Check the backend connection." : error instanceof Error ? error.message : "Could not start discovery.";
       setFormError({ message, runId: awaitingId });
     } finally { setBusy(false); }
   }
 
-  const suppliedFields = <div className="supplied-fields">
-    <label>Supplied JSON file<input type="file" accept=".json,application/json" onChange={event => { setFile(event.target.files?.[0] ?? null); setPasted(""); }} /></label>
-    <label>Or paste JSON<textarea rows={4} placeholder={'{"posts": […], "comments": […]}'} value={pasted} onChange={event => setPasted(event.target.value)} /></label>
-    <label>Post URLs to include (optional)<textarea rows={2} placeholder="One HTTPS URL per line" value={urls} onChange={event => setUrls(event.target.value)} /></label>
-    <p>URLs select posts already present in your JSON. Include the matching comment records.</p>
-  </div>;
-  const exportId = results ? active?.id : undefined;
+  function submit(event: FormEvent<HTMLFormElement>, awaitingId?: string) {
+    event.preventDefault();
+    void startDiscovery(awaitingId);
+  }
 
-  return <>
+  function refinePhrase(value: string) {
+    setPhrase(value);
+    navigateToSetup(true);
+    if (pending || unavailable || modeId === "inline") return false;
+    void startDiscovery(undefined, value);
+    return true;
+  }
+
+  function suppliedFields(draft: typeof emptyDraft, setDraft: (next: typeof emptyDraft) => void) {
+    return <div className="supplied-fields">
+      <label className="file-drop" onDragOver={event => event.preventDefault()} onDrop={event => {
+        event.preventDefault();
+        const file = event.dataTransfer.files[0];
+        if (file) setDraft({ ...draft, file, pasted: "" });
+      }}><span><FileJson size={17} /> Drop or choose a supplied JSON file</span><input type="file" accept=".json,application/json" onChange={event => setDraft({ ...draft, file: event.target.files?.[0] ?? null, pasted: "" })} />{draft.file && <small>Selected: {draft.file.name}</small>}</label>
+      <label>Or paste JSON<textarea rows={4} placeholder={'{"posts": […], "comments": […]}'} value={draft.pasted} onChange={event => setDraft({ ...draft, pasted: event.target.value })} /></label>
+      <label>Post URLs to include (optional)<textarea rows={2} placeholder="One HTTPS URL per line" value={draft.urls} onChange={event => setDraft({ ...draft, urls: event.target.value })} /></label>
+      <p>URLs select posts already present in your JSON. Include the matching comment records.</p>
+    </div>;
+  }
+  const exportId = results && run?.status === "completed" ? active?.id : undefined;
+  const csvAvailable = results?.people.some(person => person.posts.some(post => post.comments.length > 0)) ?? false;
+  const statusText = run ? run.status.replaceAll("_", " ") : pending ? "Running" : "Ready";
+  function closeMobileNav() {
+    setMobileNavOpen(false);
+    requestAnimationFrame(() => navButton.current?.focus());
+  }
+  const closeDrawer = () => setDrawer(null);
+  const pipeline = { run, phrase, posts: results?.posts ?? [], people: results?.people ?? [], loading, loaded: Boolean(results) };
+  const visible = pipeline.people.filter(person => matchesFilters(person, filters, run?.phrase ?? ""));
+  const reviewList = drawer?.kind === "profile" && drawer.fromPipeline ? pipeline.people : visible;
+  const reviewIndex = drawer?.kind === "profile" ? reviewList.findIndex(person => person.id === drawer.personId) : -1;
+  const profile = reviewList[reviewIndex];
+  function stepProfile(offset: number) {
+    const person = reviewList[reviewIndex + offset];
+    if (drawer?.kind === "profile" && person) setDrawer({ ...drawer, personId: person.id, postId: undefined });
+  }
+  function modeSelect(id: string) {
+    return <label className="mode-select" htmlFor={id}><span>Data mode</span><select id={id} value={modeId} onChange={event => {
+      const nextMode = modes.find(item => item.id === event.target.value);
+      if (!nextMode) return;
+      setModeId(nextMode.id);
+      setFormError(null);
+      if (nextMode.id === "inline") openDrawer({ kind: "supplied" }, event.currentTarget);
+    }}>{modes.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>;
+  }
+  const quickTopics = <div className="quick-topics">{phrases.map(topic => <button type="button" key={topic} aria-pressed={phrase === topic} onClick={() => setPhrase(topic)}>{topic}</button>)}</div>;
+
+  return <div id="top" className={`app-shell align-workspace${darkMode ? " theme-dark" : ""}${sidebarCollapsed ? " sidebar-collapsed" : ""}`}>
     <a className="skip-link" href="#main">Skip to discovery</a>
-    <header className="nav site-header" id="top"><div className="wrap header-inner">
-      <Brand />
-      <nav aria-label="Main navigation"><a href="#workflow">Workflow</a><a href="#source-posts">Source Posts</a><a href="#ranked">Ranked Influencers</a><a href="#compliance">Compliance</a></nav>
-      <div className="header-actions"><div className="governance" role="status" title={sourceLabels[source]}><i /><div><span>DATA_SOURCE</span><code>{source}</code></div></div><a className="button nav-export" href="#compliance"><ArrowDownToLine size={15} /> Export Results</a></div>
-    </div></header>
-    <main id="main">
-      <section className="hero" aria-labelledby="hero-title" data-enter><div className="wrap hero-inner">
-        <div className="hero-copy"><span className="eyebrow hero-eyebrow"><i /> K–12 MARKET INTELLIGENCE</span>
-          <h1 id="hero-title">Turn K–12 LinkedIn Conversations Into <em>Ranked School Decision-Makers.</em></h1>
-          <p className="hero-subtitle">Enter any education topic phrase to discover recent posts, deduplicate commenters with full post traceability, and rank school ecosystem leaders with AI.</p>
-          <form onSubmit={event => void submit(event)} className="command-form">
-            <div className="command"><label><Search size={20} /><span className="sr-only">Education search phrase</span><input value={phrase} maxLength={120} onChange={event => setPhrase(event.target.value)} required /></label><button className="button primary" disabled={pending || unavailable}>{pending ? "Discovery in progress" : "Run Discovery"}<ArrowRight size={17} /></button></div>
-            <div className="quick"><span>TRY A TOPIC</span>{phrases.map(topic => <button type="button" key={topic} onClick={() => setPhrase(topic)}>{topic}</button>)}</div>
-            <div className="mode-selector" role="group" aria-label="Data ingestion mode">{modes.map(item => <button key={item.id} type="button" aria-pressed={item.id === modeId} onClick={() => { setModeId(item.id); setFormError(null); }}>
-              {item.id === modeId && <motion.span layoutId="mode-pill" className="mode-pill" transition={reduced ? { duration: 0 } : { type: "spring", stiffness: 355, damping: 32 }} />}<span>{item.label}</span>
-            </button>)}</div>
-            <p className="mode-help"><ShieldCheck size={15} /> {selected.help}</p>
-            {modeId === "inline" && <details className="input-drawer" open><summary><FileJson size={17} /> Add supplied URLs or JSON <ChevronDown size={15} /></summary>{suppliedFields}</details>}
-            {unavailable && <p className="notice" role="status">{selected.label} is not configured on the backend.</p>}
-            {formError && !formError.runId && <p className="notice error" role="alert">{formError.message}</p>}
-          </form>
-        </div>
-        <ResearchGraphic />
-      </div></section>
+    <header className="topbar" inert={mobileNavOpen || undefined}>
+      <div className="topbar-brand">
+        <button ref={navButton} className="icon-button mobile-menu" type="button" aria-label="Open discovery copilot" aria-expanded={mobileNavOpen} aria-controls="navigation" onClick={() => setMobileNavOpen(true)}><Menu size={19} /></button><Brand />
+      </div>
+      <nav className="stage-dock" aria-label="Six discovery stages">{dock.map(({ label, icon: Icon, target }, index) => <a key={target} href={`#${target}`} className={activeNav === target ? "dock-active" : ""} aria-label={`${index + 1}. ${label}`} onClick={() => setActiveNav(target)}><Icon size={17} /><span className="dock-tooltip">{index + 1}. {label}</span></a>)}</nav>
+      <div className="topbar-actions">
+        <div className="provenance-pill" title={sourceLabels[source]}><span className="live-dot" /><span className="provenance-key">DATA_SOURCE:</span><code>{source}</code></div>
+        <Downloads id={exportId} csvAvailable={csvAvailable} />
+        <button className="icon-button theme-toggle" type="button" onClick={toggleTheme} aria-label={`Switch to ${darkMode ? "light" : "dark"} mode`} title={`${darkMode ? "Light" : "Dark"} mode`}>{darkMode ? <Sun size={18} /> : <Moon size={18} />}</button>
+      </div>
+    </header>
 
-      <section className="showcase" aria-label="Discovery results"><div className="wrap">
-        {(runError || connectionError) && <div className="notice error connection" role="alert">{runError || connectionError}<button className="button button-outline" type="button" onClick={() => { setRunError(""); setRetry(value => value + 1); }}>Retry connection</button></div>}
-        <Workbench key={active?.id ?? "empty"} history={history} activeId={active?.id ?? ""} selectRun={selectRun} run={run}
-          posts={results?.posts ?? []} people={results?.people ?? []} loaded={Boolean(results)} loading={loading} awaitingInput={waiting && run ?
-            <form className="input-drawer waiting-form" onSubmit={event => void submit(event, run.id)}><h3>Supply data for this run</h3>{suppliedFields}
-              <button className="button primary" disabled={busy}>Submit supplied data <ArrowRight size={16} /></button>{formError?.runId === run.id && <p className="notice error" role="alert">{formError.message}</p>}</form> : null} />
-      </div></section>
-
-      <section className="process wrap" aria-labelledby="process-title"><div className="process-heading"><span className="eyebrow">THE RESEARCH METHOD</span><h2 id="process-title">How it works</h2></div>
-        <ol>{steps.map(({ icon: Icon, title, text }, index) => <li key={title}><div className="step-symbol"><Icon size={21} /><span>0{index + 1}</span></div><h3>{title}</h3><p>{text}</p></li>)}</ol>
+    {mobileNavOpen && <div className="mobile-backdrop" onClick={closeMobileNav} />}
+    <div className="workspace-frame" data-app-frame>
+    <aside id="navigation" className={`sidebar-rail${mobileNavOpen ? " mobile-open" : ""}`} aria-label="Discovery copilot">
+      <div className="sidebar-controls">
+        <button className="icon-button collapse-button" type="button" aria-label={sidebarCollapsed ? "Expand copilot" : "Collapse copilot"} onClick={() => setSidebarCollapsed(value => !value)}>{sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}</button>
+        <button ref={navCloseButton} className="icon-button mobile-menu" type="button" aria-label="Close discovery copilot" onClick={closeMobileNav}><X size={19} /></button>
+      </div>
+      <div className="copilot-body">
+      <div className="copilot-intro">
+        <div className="orb-field" aria-hidden="true"><motion.div className="copilot-orb" initial={false} animate={reduced ? { scale: 1 } : { scale: [1, 1.07, 1] }} transition={{ duration: 3.6, repeat: reduced ? 0 : 2, ease: "easeInOut" }}><Sparkles size={24} /></motion.div></div>
+        <span className="eyebrow">Research assistant</span><h2>EDXSO Discovery Copilot</h2><p>Enter a K–12 topic phrase or refine ranked school leads.</p>
+      </div>
+      <div className="copilot-section"><h3>Start a discovery</h3>{quickTopics}{modeSelect("copilot-mode")}
+        {modeId === "inline" && <button type="button" className="text-button" onClick={event => openDrawer({ kind: "supplied" }, event.currentTarget)}><FileJson size={15} /> Edit supplied URLs / JSON</button>}
+      </div>
+      <section id="pipeline-log" className="copilot-section" aria-labelledby="log-title">
+        <div className="copilot-section-heading"><h3 id="log-title">Execution log</h3><span className="active-run-badge" role="status"><span className={`status-indicator${pending ? " is-running" : ""}`} />{statusText}</span></div>
+        <StageLog {...pipeline} /><button type="button" className="text-button" onClick={event => openDrawer({ kind: "pipeline" }, event.currentTarget)}><Activity size={15} /> View workflow graph <ArrowRight size={14} /></button>
       </section>
-      <section className="compliance wrap" id="compliance" aria-labelledby="compliance-title"><div className="compliance-panel">
-        <div><span className="eyebrow"><ShieldCheck size={17} /> CLARITY OVER CHAOS</span><h2 id="compliance-title">Ready For Traceable K–12 Outreach?</h2><p>Use authorised supplied records, a licensed API, or the labeled synthetic dataset. Exports carry the data source, score breakdown, and links back to each post.</p></div>
-        <div className="compliance-actions"><Downloads id={exportId} label="Download" />{!exportId && <small>Complete or select a finished run to download.</small>}<details><summary><Files size={15} /> Export schema</summary><p>CSV has one row per comment link. JSON groups comments under posts and people. Both carry the run ID, data source, rank, scoring factors, and source references.</p></details></div>
-      </div></section>
+      <nav className="rail-nav">
+        <details className="nav-group">
+          <summary><span>Smart views</span><ChevronDown size={15} /></summary>
+          {smartViews.map(({ id, label, icon: Icon, filters: view }) => <a key={id} href="#ranked" className={activeNav === id ? "rail-active" : ""} aria-current={activeNav === id ? "location" : undefined} onClick={() => { setFilters({ ...emptyFilters, ...view }); setActiveNav(id); setMobileNavOpen(false); }}><Icon size={16} /><span>{label}</span></a>)}
+        </details>
+      </nav>
+      <div className="rail-bottom">
+        <label className="history-picker"><span><History size={16} /> All runs &amp; history</span><select value={active?.id ?? ""} onChange={event => selectRun(event.target.value)} aria-label="Choose a saved run">
+          <option value="">{history.length ? "Select a saved run" : "No saved runs"}</option>
+          {history.map(item => <option value={item.id} key={item.id}>{item.phrase} · {item.created_at?.slice(0, 10) ?? item.id.slice(0, 8)} · {item.status}</option>)}
+        </select>
+        </label>
+      </div>
+      </div>
+      <div className="copilot-prompt"><QuickRefine update={next => { updateFilters(next); scrollTo("ranked"); }} onPhrase={refinePhrase} /></div>
+    </aside>
+
+    <main id="main" className="main-canvas" tabIndex={-1} inert={mobileNavOpen || undefined}>
+        <HeroBannerHeader source={source} />
+        <section id="setup-cards" className="command-card" aria-labelledby="command-title">
+          <div className="command-heading"><div><span className="eyebrow"><Database size={14} /> Discovery workspace</span><h2 id="command-title">Discovery Run: {run?.phrase || phrase || "New run"}</h2><p>AI-ranked K–12 school decision-makers with full post-to-commenter traceability.</p></div><Downloads id={exportId} csvAvailable={csvAvailable} label="Download" /></div>
+          <form id="discovery-form" onSubmit={event => submit(event)} className="command-form">
+            <label className="command-phrase" htmlFor="phrase-input"><span>Phrase input</span><span className="phrase-control"><Search size={16} /><input id="phrase-input" value={phrase} maxLength={120} onChange={event => setPhrase(event.target.value)} placeholder="K12 B2B Sales" required /></span></label>
+            {modeSelect("command-mode")}
+            <button className="button primary command-submit" disabled={pending || unavailable}><Play size={15} />{pending ? "Running…" : "Run Discovery"}</button>
+          </form>
+          <div className="command-options">{quickTopics}{modeId === "inline" && <button type="button" className="text-button" onClick={event => openDrawer({ kind: "supplied" }, event.currentTarget)}><FileJson size={15} />{newDraft.file || newDraft.pasted.trim() ? "Edit supplied data" : "Add supplied data"}</button>}</div>
+          {modeId !== "test" && <p className="mode-help">{selected.help}</p>}
+          {unavailable && <p className="notice" role="status">{selected.label} is not configured on the backend.</p>}
+          {formError && !formError.runId && <p className="notice error" role="alert">{formError.message}</p>}
+          {active && <p className="source-note"><ShieldCheck size={15} /><code>DATA_SOURCE: {source}</code><span>{sourceLabels[source]}</span></p>}
+          {!!run?.warnings.length && <details className={`notice run-notes${run.status === "failed" ? " error" : ""}`} open={run.status === "failed" ? true : undefined}>
+            <summary>{run.status === "failed" ? "Discovery failed" : `Run notes (${run.warnings.length})`}</summary>
+            <ul>{run.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>
+          </details>}
+        </section>
+        {(runError || connectionError) && <div className="notice error connection" role="alert">{runError || connectionError}<button className="button button-outline" type="button" onClick={() => { setRunError(""); setRetry(value => value + 1); }}>Retry connection</button></div>}
+
+        {waiting && run && <form className="input-drawer waiting-form" onSubmit={event => submit(event, run.id)}>
+          <h3>Supply data for this run</h3>{suppliedFields(waitingDraft, setWaitingDraft)}
+          <button className="button primary" disabled={busy}>Submit supplied data <ArrowRight size={16} /></button>
+          {formError?.runId === run.id && <p className="notice error" role="alert">{formError.message}</p>}
+        </form>}
+
+        <Workbench key={active?.id ?? "empty"} activeId={exportId} csvAvailable={csvAvailable} posts={pipeline.posts} people={pipeline.people} visible={visible}
+          loaded={pipeline.loaded} loading={loading} filters={filters} update={updateFilters} reset={() => setFilters(emptyFilters)} onPerson={openPerson} searchRef={searchRef} />
+
+        <section id="schema" className="schema-footer">
+          <div><span className="eyebrow"><ShieldCheck size={15} /> Data governance</span><h2>Compliance, privacy &amp; exports</h2><p>Every score links to its source records. EDXSO uses authorized providers and never scrapes LinkedIn.</p></div>
+          <div className="schema-actions"><details><summary><Files size={15} /> CSV and JSON schema</summary><p>CSV uses one row per post-comment link. JSON groups the same links under posts and commenters. Both include scores, run ID, and data source.</p></details></div>
+        </section>
+        <footer className="app-footer"><Brand /><span>EDXSO · K–12 outreach research</span><span className="footer-source"><span className="live-dot" />{source}</span></footer>
     </main>
-    <footer className="closing wrap site-footer"><Brand /><p>K–12 outreach research</p><a href="#top">Back to top ↑</a></footer>
-  </>;
+    </div>
+    <AnimatePresence>
+      {drawer && <SideDrawer key="discovery-drawer" close={closeDrawer} returnFocus={drawerTrigger} titleId={drawer.kind === "profile" ? "trace-title" : drawer.kind === "pipeline" ? "pipeline-title" : "supplied-title"}>
+        {drawer.kind === "pipeline" && <PipelineInspector {...pipeline} source={source} close={closeDrawer} onPerson={openPerson} />}
+        {drawer.kind === "profile" && profile && <InfluencerTraceabilityDrawer person={profile} posts={pipeline.posts} source={source} postId={drawer.postId} close={closeDrawer} previous={reviewIndex > 0 ? () => stepProfile(-1) : undefined} next={reviewIndex < reviewList.length - 1 ? () => stepProfile(1) : undefined} />}
+        {drawer.kind === "supplied" && <div className="inspector-inner"><header className="inspector-header"><div><span className="eyebrow"><FileJson size={14} /> Supplied data</span><h2 id="supplied-title">Add post and comment records</h2></div><button className="icon-button" type="button" aria-label="Close supplied data" onClick={closeDrawer}><X size={19} /></button></header>{suppliedFields(newDraft, setNewDraft)}<button className="button primary" type="button" onClick={closeDrawer}>Use these records <ArrowRight size={15} /></button></div>}
+      </SideDrawer>}
+    </AnimatePresence>
+  </div>;
 }

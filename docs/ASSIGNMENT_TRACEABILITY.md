@@ -1,6 +1,6 @@
 # Assignment traceability
 
-Verified locally: 109 offline pytest tests passed, as did Ruff lint/format, npm lint/build, and CLI audit (10/10). The earlier browser smoke used mocked models; see the [technical note](../TECHNICAL_NOTE.md) for live synthetic measurements and remaining gaps.
+Verified locally: 122 pytest tests passed, 1 skipped. Ruff lint/format, npm lint/build, and CLI audit (10/10) passed. The AlignIQ browser smoke covered a saved synthetic run and discovery using mocked models. See the [technical note](../TECHNICAL_NOTE.md) for live synthetic measurements and remaining gaps.
 
 ## Deliverables
 
@@ -20,11 +20,11 @@ Verified locally: 109 offline pytest tests passed, as did Ruff lint/format, npm 
 | 2 | PASS | Live run stored 5 labeled posts; `test_discovery_returns_five_recent_labeled_posts`. |
 | 3 | PASS | `test_exports_preserve_snapshot_and_traceability` checks the three-post commenter in DB, CSV and JSON. |
 | 4 | PASS | Live DB audit clean; same integrity test reconciles link counts and IDs. |
-| 5 | PASS initial synthetic; BLOCKED on rerun | The initial live run classified 50/50; the latest rerun classified 40/50 after provider limits and a timeout. A mocked supplied profile verifies named organisation and city. |
+| 5 | PASS synthetic | The latest clean live run classified 50/50. A mocked supplied profile verifies named organisation and city. |
 | 6 | PASS synthetic | `test_formula_and_calibration`, `test_ranking_uses_distinct_posts_then_name_and_reproduces_stored_totals`, and export reconciliation. The live Stage A advisor outranked the unrelated vendor. |
 | 7 | PASS synthetic | `test_semantic_only_advisor_outranks_keyword_stuffing`; see the [technical note](../TECHNICAL_NOTE.md) for measured live ranks. |
 | 8 | PASS | `test_explanations_filter_unsupported_evidence_and_facts`; no invented citation when source evidence is absent. |
-| 9 | PASS | Local browser smoke with mocked models checked the source banner, six stages, five posts, 50 ranked rows, expandable excerpts/HTTPS links, and both export attachment URLs. `test_exports_preserve_snapshot_and_traceability` verifies both downloads against DB and CLI bytes. |
+| 9 | PASS | Local browser smoke checked the source banner, six stages, five posts, 50 ranked profiles, chart and Copilot filters, post badges opening the stored excerpts, drawer keyboard behavior, and both export downloads. `test_exports_preserve_snapshot_and_traceability` verifies both downloads against DB and CLI bytes. |
 | 10 | PASS | CLI audit 10/10 and review of runtime network paths. |
 | 11 | PASS | `test_csv_round_trip_keeps_multiple_comments_and_safe_quoting` runs CLI with supplied JSON; `test_api_explicit_paths_and_waiting_upload` checks inline/later upload and unconfigured API rejection. |
 | 12 | PASS | `test_discovery_returns_five_recent_labeled_posts` and `test_supplied_limits_to_recent_matching_posts`; UI displays `exact\|variant\|none` per override. |

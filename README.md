@@ -8,6 +8,8 @@
 | `supplied` | `SUPPLIED` | Lawfully acquired JSON ([template](backend/data/supplied/template.json)), or `posts.csv` and `comments.csv` via CLI. URLs alone are not sufficient. |
 | `api` | `API` | An authorized licensed vendor; disabled when unconfigured. |
 
+These are the stored and exported source labels. The workspace shows `REAL_CURATED_DATASET` for a configured supplied file, `SUPPLIED_URLS` for uploaded or pasted records, and `COMPLIANT_API` for a configured provider API. Older supplied runs without input-method metadata show `SUPPLIED`. The labels identify the ingestion method; they do not verify the records or their authorization.
+
 ## Local setup (Windows PowerShell)
 
 Use Python 3.12+ and Node.js 20.9+. From the repository root:
@@ -33,7 +35,7 @@ npm run dev -- --hostname 127.0.0.1
 
 Open <http://localhost:3000>. FastAPI docs are at <http://localhost:8000/docs>; `/health` is a liveness check. Keep both services local; there is no production authentication. For a production frontend build, set `NEXT_PUBLIC_API_BASE_URL` **before** `npm run build`.
 
-The workbench opens the latest saved run when available. To start a new one, choose **Labeled Test Dataset**, **Real Curated Data** (`SUPPLIED_FILE_PATH`), **Supplied URLs** (upload or paste JSON with posts and comments; optional URLs narrow the selection), or **Compliant API** (configured licensed provider). Select a source post to filter the rankings, or select a person's name to inspect the scoring and source comments. For an existing database, run `python -m alembic upgrade head` before restarting the backend.
+The workspace opens the latest saved run when available. Choose a phrase and a data mode in the command row or Discovery Copilot: **Labeled Test Dataset**, **Real Curated CSV** (`SUPPLIED_FILE_PATH`, CSV or JSON), **Supplied URLs / JSON** (upload or paste posts and comments; optional URLs narrow the selection), or **Compliant API** (configured provider). Use a chart bar or source card to filter the roster. Open a commenter row to see the score breakdown, or use a post badge to jump to that post’s stored excerpts. The Copilot accepts topic phrases and filter commands such as `score >= 80` and `org: School Network`. For an existing database, run `python -m alembic upgrade head` before restarting the backend.
 
 If the default ports are occupied, choose unused local ports: change Uvicorn's `--port`, add `--port PORT` to the Next.js command, point `NEXT_PUBLIC_API_BASE_URL` at the new API URL, and set `FRONTEND_ORIGIN` for the backend to the exact browser origin.
 
@@ -59,11 +61,11 @@ Backend `Settings` always loads the **repository-root `.env`**; environment vari
 | API | Purpose |
 | --- | --- |
 | `GET /health`, `GET /api/providers` | Health and provider configuration status. |
-| `POST /api/runs` | Start `{phrase, mode, posts_per_run?, supplied_data?}`; returns `{run_id}`. |
+| `POST /api/runs`, `POST /api/discover` | Start `{phrase, mode, posts_per_run?, supplied_data?, use_configured_supplied_file?}`; returns `{run_id}`. For supplied mode choose inline data, the configured file, or a later upload. |
 | `POST /api/runs/{id}/supplied` | Upload JSON to a supplied run waiting in `awaiting_data`; not needed with inline `supplied_data`. |
 | `GET /api/runs`, `GET /api/runs/{id}` | Run list, progress and warnings. |
 | `GET /api/runs/{id}/posts`, `GET /api/runs/{id}/commenters?min_score=&persona=&limit=` | Post metadata/completeness and ranked people with post and comment links. |
-| `GET /api/runs/{id}/export.csv`, `GET /api/runs/{id}/export.json` | Download a completed snapshot. |
+| `GET /api/runs/{id}/export.csv`, `GET /api/runs/{id}/export.json`, `GET /api/runs/{id}/export?format=csv\|json` | Download a completed snapshot. |
 | `DELETE /api/runs/{id}`, `POST /api/purge` | Delete a run, or purge by optional `older_than_days` (defaults to configured retention). Does not delete downloaded files. |
 
 From `backend/` with the virtual environment active (or substitute `.\.venv\Scripts\python.exe`):
