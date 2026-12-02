@@ -16,81 +16,71 @@ LinkedIn offers no public API for phrase-based post search or comment extraction
 | `supplied` | `SuppliedProvider` | User supplies post URLs plus exported/supplied comment payloads (JSON/CSV file or upload). |
 | `test` | `TestProvider` | Synthetic dataset labeled `DATA_SOURCE: LABELED_TEST_DATASET`. Zero real identities. |
 
-Prohibited: scraping, Playwright/Selenium, login/cookie automation, CAPTCHA bypass, rate-limit evasion. A CLI `audit` command and the compliance agent enforce this.
+Prohibited for LinkedIn access: scraping, browser or login automation, cookie reuse, CAPTCHA bypass, and rate-limit evasion. The CLI `audit` and adapter tests check the app's data boundaries.
 
 ## 4. Target personas (relevance anchors)
-School/education consultants and advisors; former Principals; School Directors; School Owners; Trustees/Board members; EdTech/education entrepreneurs; school network/chain operators; professionals working across multiple schools (e.g., regional heads, cluster leads); and people with relationships with school decision-makers (partnership managers, association/conference organizers, long-standing school-facing connectors). (Source: assignment brief, 'Target People'.) Full anchor descriptions: `.claude/skills/k12-persona-ranking/SKILL.md`.
+School/education consultants and advisors; former principals; school directors and owners; trustees/board members; education entrepreneurs; school network/chain operators; professionals working across multiple schools; and people with relationships with school decision-makers (for example, partnership managers and association organizers). See the [persona anchors](backend/app/llm/prompts.py).
 
 ## 5. Workflow stages
 
 ### Stage 1 — Phrase Input
-- UI text box + CLI `--phrase`. Default `"K12 B2B Sales"`. Mode selector (`api|supplied|test`). Validate: 3–120 chars, trimmed.
-- Creates a `runs` row (status `running`, data_source recorded).
+- UI text box and CLI `--phrase`, default `"K12 B2B Sales"`. Normalize whitespace; require 3–120 characters and at least two letters or digits.
+- Create a run with the provider's provenance. API runs start `queued`, or `awaiting_data` for a supplied run without inline data or a configured file selection.
 
 ### Stage 2 — Post Discovery
 - Provider returns 5 recent posts for the phrase (configurable `POSTS_PER_RUN`, default 5).
 - Each: URL, author name, date, short snippet (<=300 chars).
-- Posts must actually contain the phrase (or a close semantic variant, flagged `phrase_match: exact|semantic`); sort by date and take the 5 most recent.
-- Fewer than 5 available → proceed, record a warning on the run. Never pad with fake posts.
+- Label each snippet using the strongest applicable `phrase_match`: `exact` (literal phrase), `variant` (case, dash, or whitespace normalization), `tokens_all` (all meaningful search terms), `tokens_partial` (some), or `none`. Token matching ignores common function words and recognizes terms in compound hashtags.
+- Sort by date and keep up to the configured limit. Supplied and API results stay eligible at every match level; warn when selected posts have `tokens_partial` or `none`. Test runs exclude `none`.
+- When no selected post matches, complete with a clear message in the CLI, API, and UI. Retain supplied or API source records and skip analysis, ranking, and ranked exports. When matches and non-matches coexist, analyze commenters from every retained post. Ranking remains specific to K–12 outreach.
+- When fewer posts are available than requested, proceed with a warning. Never pad the results.
 
 ### Stage 3 — Commenter Extraction
-- Retrieve all commenters across the posts via provider.
+- Retrieve the comments and replies available from the selected provider.
 - Deduplicate across posts into one `commenters` row; create one `post_comment_links` row per (post, comment).
 - Preserve comment excerpt and timestamp per link.
-- Completeness: providers report `comment_count_reported` per post where available; store `comments_retrieved`. If retrieved < reported (pagination limit, replies not fetched), add a run warning naming the post. Include replies if the provider supplies them.
-- Profile URL is a required deliverable field: records lacking one are kept but flagged `weak_identity` and shown as 'profile URL unavailable'.
+- Compare `comments_retrieved` with nullable `comment_count_reported` (alias `expected_comment_count`). Flag differences; missing totals and uncertain pagination leave completeness unverified.
+- Keep records with missing profile URLs and expose `profile_link_missing`. Deduplicate by normalized URL, then provider ID, then name and headline; mark only the last case as `weak_identity`.
 
 ### Stage 4 — AI Analysis
 - Per unique commenter, build a profile text (headline, role/org hints, location hints, comment excerpts).
-- **Embeddings:** embed profile text; cosine-similarity against persona anchor embeddings and a "school ecosystem" anchor.
-- **Structured LLM classification** (JSON, schema in skill): role, organization, location, persona label, school-ecosystem signals (school mentions, multi-school indicators, ed-sector keywords), confidence, evidence quotes.
-- Not keyword-only: keywords may be features, never the sole decision.
+- Compare profile text against K–12 and non-school anchors with embeddings or local TF-IDF. Use one similarity method per run.
+- Validate structured chat classification against [`schemas/analysis.py`](backend/app/schemas/analysis.py), ground evidence in the input, and leave unsupported profile facts unknown.
+- `auto` falls back independently to grounded rules and local similarity. Reduced-quality results are provisional; unusable chat marks rows for review. `local_only` disables all model requests. Record the method for each commenter and the run.
 
 ### Stage 5 — Ranking
 Deterministic formula over structured inputs (0–100):
 
 | Component | Weight | Definition |
 |---|---|---|
-| Persona Fit | 50 | `0.6 * llm_persona_score + 0.4 * embedding_similarity` (each normalized 0–1), scaled by role confidence |
-| Multi-School Reach | 30 | Level 0–3 from LLM (single school / org with several / network / cross-school advisor) mapped to 0, .4, .75, 1.0 |
-| Engagement Depth | 20 | `0.6 * (distinct_posts-1)/(N_posts-1) + 0.4 * comment_substance` (substance 0–1 from LLM) |
+| Persona Fit | 50 | Blend 60% role evidence and 40% similarity. With local TF-IDF, role confidence scales the role term only; local anchor similarity can contribute independently. |
+| Multi-School Reach | 30 | Map evidenced level 0–3 to `0, .4, .75, 1.0`. |
+| Engagement Depth | 20 | `0.6 * repeat + 0.4 * comment_substance`; repeat uses distinct posts with a substantive excerpt and is independent of persona. Only the best excerpt on each post counts. |
 
-`total = 50*PF + 30*MSR + 20*ED`. Ties broken by distinct posts, then name. Each person gets a 1–2 sentence explanation grounded in evidence fields. Store all component scores.
+`total = 50*PF + 30*MSR + 20*ED`. Store the component points and round the total to two decimals. Break ties by distinct posts, name, and stable identity. Explain the score with source evidence where available. The outreach gate is ≥75; dashboard display bands are ≥80, 50 to <80, and <50, with separate provisional indicators. See the [ranking spec](docs/specs/ranking.md).
 
 ### Stage 6 — Results and Export
 - UI table: rank, name, role, org, location, persona, score, explanation, posts engaged (expandable links to post URLs).
-- Export CSV (one row per commenter-post link, with commenter columns repeated) and JSON (nested: posts → commenters, plus commenters → posts). Both include `data_source`, `run_id`, `phrase`, `generated_at`.
+- Export CSV (one row per retained comment link plus post-only rows for posts with zero links) and JSON (the same links nested under posts and under commenters). Both carry provenance, run metadata, post match and completeness fields, and commenter `evidence_level`, which is also displayed in the UI.
 
 ## 6. SQLite schema (SQLAlchemy models)
-```
-runs(id PK, phrase, data_source, mode, status, warnings_json, config_json, created_at, finished_at)
-posts(id PK, run_id FK, url, author_name, posted_at, snippet, provider_ref, UNIQUE(run_id, url))
-commenters(id PK, run_id FK, identity_key, profile_url, display_name, headline,
-           role, organization, location, persona_label, signals_json, evidence_json,
-           embedding_similarity, llm_persona_score, multi_school_level, comment_substance,
-           persona_fit, multi_school_reach, engagement_depth, total_score, rank,
-           explanation, weak_identity BOOL, needs_review BOOL, is_test_record BOOL,
-           UNIQUE(run_id, identity_key))
-post_comment_links(id PK, run_id FK, post_id FK, commenter_id FK,
-                   comment_excerpt, commented_at, comment_hash,
-                   UNIQUE(post_id, commenter_id, comment_hash))
-```
-Indexes on `run_id`, `commenters.total_score`, `post_comment_links.commenter_id`.
+See the [migration-derived schema](docs/schema.sql) and [architecture](docs/ARCHITECTURE.md). The run owns posts, commenters, links, and model cache. Composite foreign keys keep each comment link within its run.
 
 ## 7. API endpoints (FastAPI)
 - `GET /health`
 - `GET /api/providers` — available modes and config status
-- `POST /api/runs` — body `{phrase, mode, posts_per_run?}`; runs pipeline (background task) → `{run_id}`
-- `POST /api/runs/{id}/supplied` — upload supplied payload (mode `supplied`)
+- `POST /api/runs` and `POST /api/discover` — body `{phrase?, mode, posts_per_run?, supplied_data?, use_configured_supplied_file?}`; returns `202` with `{run_id}`.
+- `POST /api/runs/{id}/supplied` — upload JSON to a run in `awaiting_data`; returns `202`.
 - `GET /api/runs` / `GET /api/runs/{id}` — status, stage progress, warnings
 - `GET /api/runs/{id}/posts`
 - `GET /api/runs/{id}/commenters?min_score=&persona=&limit=` — ranked
-- `GET /api/runs/{id}/export.csv` and `/export.json`
-- `DELETE /api/runs/{id}` — purge run data
+- `GET /api/runs/{id}/export.csv`, `GET /api/runs/{id}/export.json`, or `GET /api/runs/{id}/export?format=csv|json` — completed ranked snapshot.
+- `DELETE /api/runs/{id}` — purge one inactive run. `POST /api/purge` — apply retention or an `older_than_days` override.
 
 ## 8. CLI (Typer)
 ```
 cli run --phrase "K12 B2B Sales" --mode test|supplied|api [--posts 5] [--supplied-file PATH] [--top 25] [--export-dir ./exports]
+cli run --resume ID [--top 25] [--export-dir ./exports]
 cli export --run-id ID --format csv|json|both --out DIR
 cli list-runs
 cli purge --run-id ID | --older-than-days N
@@ -98,7 +88,7 @@ cli audit            # static compliance scan
 ```
 
 ## 9. Non-functional
-Run completes < 2 min on test data. Idempotent re-runs. LLM calls cached by content hash. Clear errors when keys are missing. Logs never contain keys or full comment text.
+Target under 2 minutes on the test fixture. New executions create separate runs. Resume updates the existing run and retries only review rows. Model results are cached by content hash within the run. A missing model key allows local fallback; an unconfigured data provider returns a clear error. Logs omit keys and full comment text.
 
 ## 10. Acceptance criteria — `"K12 B2B Sales"` demo
 1. `cli run --phrase "K12 B2B Sales" --mode test` completes and prints a summary.
@@ -109,10 +99,10 @@ Run completes < 2 min on test data. Idempotent re-runs. LLM calls cached by cont
 6. Ranking is reproducible from stored components; formula test passes; clear persona matches (e.g., a "multi-school network director") outrank irrelevant commenters (e.g., unrelated vendor).
 7. A relevant person lacking obvious keywords still ranks well due to semantic signals (covered by a test fixture).
 8. Every ranked person has a 1–2 sentence explanation citing real evidence.
-9. UI shows table, data-source banner, expandable post links, and export buttons; CSV and JSON download and pass the integrity checks in `export-and-demo-check`.
+9. UI shows table, data-source banner, expandable post links, and export buttons; CSV and JSON downloads pass the [export integrity tests](backend/tests/test_export_integrity.py).
 10. `cli audit` finds no scraping libraries, LinkedIn-domain fetches, or login automation.
 11. `supplied` mode works with a sample file; `api` mode fails gracefully without keys.
-12. Each post shows `phrase_match`; the 5 posts are the most recent available.
+12. Each post shows `phrase_match`; the 5 posts are the most recent eligible records available in the selected source.
 13. Per-post completeness reported (`comments_retrieved` vs `comment_count_reported`), with warnings when incomplete.
 14. Persona set includes decision-maker connectors; a fixture covers one.
 15. `TECHNICAL_NOTE.md` is completed and the demo script runs in 5–10 minutes.

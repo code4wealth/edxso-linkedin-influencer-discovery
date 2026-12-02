@@ -1,63 +1,108 @@
-# Technical Note
+# Technical Note — EDXSO LinkedIn School Influencer Discovery
 
 ## 1. System Architecture
 
-Next.js polls FastAPI every 1.5 seconds during a run and shows input, discovery, extraction, analysis, ranking, and results/export. FastAPI and Typer share one orchestrator keyed by a SQLite run ID. Ingestion, analysis, and ranking commit together. On failure, data rolls back and the run retains the failed stage and a safe error. Jobs and live progress are process-local, not a durable queue. `DataProvider` is the only post and comment input. CSV exports one row per comment link; JSON groups the same links under both commenters and posts.
+Next.js and the Typer CLI share a [six-stage pipeline](docs/ARCHITECTURE.md) through FastAPI and direct Python calls, respectively. [SQLite](docs/schema.sql) links runs, posts, commenters and excerpts. Dedupe uses profile URL, provider ID, or name and headline (weak identity). CSV has one row per comment link plus post-only rows; JSON groups the links by post and commenter.
 
 ## 2. Data Retrieval and LinkedIn API Limitations
 
-The tool does not scrape, sign in to, or call LinkedIn. Use lawfully supplied JSON/CSV exports (`SUPPLIED`) or an authorized, licensed vendor (`API`). The development dataset is fictional and always labeled `LABELED_TEST_DATASET`. `phrase_match` uses `exact|variant|none` rather than the PRD's `semantic` label: the adapters recognize case and hyphen variants, and discovery excludes unmatched posts. Runs warn when fewer posts are available or retrieved comment counts fall below reported counts.
+LinkedIn lacks a public general-purpose search and comments API. The app uses supplied records, licensed providers, or `LABELED_TEST_DATASET`; it does not scrape or sign in. Match levels are `exact`, `variant`, `tokens_all`, `tokens_partial`, and `none`. Test mode excludes `none`. With no match, the run skips analysis, ranking and ranked exports.
+
+The author collected a hiring-heavy sample using their own LinkedIn account. Dates are approximate; EDXSO did not verify it. Offline ingestion found five posts, 57 comments and replies, and 53 unique commenters with supplied links. The source did not report per-post totals.
 
 ## 3. AI/ML Ranking Method
 
-The configured embedding endpoint embeds sanitized headlines and excerpts (at most 50 inputs per request); the calibration used `gemini-embedding-001`. Valid complete indices determine embedding order; index-free responses are read in input order. Count and dimensions are validated. The configured OpenAI-compatible chat classifies sanitized profile text into Pydantic-validated persona, signals, and verified evidence. The contrastive margin is the maximum cosine across eight persona anchors and one school-ecosystem anchor minus the maximum across six generic non-school anchors. Anchors and profiles are cached within the run.
+The score estimates K–12 outreach fit for any phrase. Embeddings compare text with school-sector and unrelated anchors. Chat classifies personas using validated JSON. Explanations cite source evidence and engagement; unsupported facts stay unknown.
 
-| Component | Stored points |
-| --- | --- |
-| Persona fit | `50 × (0.6 × LLM persona score + 0.4 × normalized contrast) × role confidence` |
-| Multi-school reach | `30 × [0, 0.4, 0.75, 1][reach level]` |
-| Engagement depth | `20 × (0.6 × repeat + 0.4 × comment substance)` |
+| Component | Maximum | How points are assigned |
+| --- | ---: | --- |
+| Persona fit | 50 | Blend 60% role fit and 40% similarity; local TF-IDF can score without a role match. |
+| Multi-school reach | 30 | Award 0, 12, 22.5, or 30 points based on evidence of reach. |
+| Engagement depth | 20 | Blend 60% repeat substantive engagement and 40% excerpt substance. |
 
-Normalize with `clamp((margin − 0.05) / 0.50, 0, 1)`. The denominator is a fixed broad span. The cutoff was selected from 0, 0.05, and 0.10 using only [20 separate synthetic calibration profiles](backend/data/calibration/profiles.json): 15/20, 18/20, and 13/20 correct, respectively. The positive margins ranged 0.013–0.111 and the negatives −0.078–0.047, so they overlap. The demo fixture is not used to set these parameters. This calibration is not evidence of real-world accuracy or transferable across embedding models.
+Scores use a ≥75 outreach gate; the workspace displays ≥80, 50 to <80, and <50 bands. In `auto`, unavailable chat falls back to grounded role rules and marks affected rows for review; unavailable embeddings trigger TF-IDF for the entire run. Fallback scores are provisional. `local_only` makes zero model calls. `--resume` retries review rows while retaining the run’s similarity method.
 
-Held-out test run (all 50 commenters; min/median/max): persona cosine `0.52887/0.60373/0.82201`, non-school cosine `0.56483/0.62152/0.73188`, margin `−0.15814/−0.00396/0.15050`. Among the 14 named relevance cases, positive margins ranged `0.04562–0.15050` and negatives `−0.15814–0.00035`; the fixed cutoff got 13/14 right. The other 36 are included in the distribution statistics, not treated as labeled examples for accuracy. The semantic advisor, keyword-stuffed vendor, and furniture technician had margins `0.09935`, `0.00035`, and `−0.01228`; their provisional ranks were 29, 37, and 38.
-
-For `D` distinct posts and `N` posts in the run, `repeat=(D-1)/(N-1)` when `N>1`, otherwise 0. The total is the sum rounded to two decimals; ties use distinct posts, then name, then stable identity. Review fallback uses only `20 × normalized contrast` for provisional persona fit and repeat engagement, with no reach or comment substance. Non-`other` personas require a verbatim source quote; without one they are reduced to `other` with zero role confidence, LLM fit, and reach. The prompt requires the quote to state the function explicitly, while code verifies its presence in the source. Explanations cite the original text and report computed score or observed engagement facts, without interpreting the quote. The optional model selects a verified citation without adding facts.
-
-Chat uses batches of at most five, with one request in flight per process. Chat and embedding timeouts are 12 and 60 seconds, respectively, shortened by the run deadline. Retries use bounded exponential backoff with jitter and honor longer valid `Retry-After` values within the budget. If a fallback is configured, two consecutive primary transport/5xx failures switch to it; otherwise, and on the fallback, retryable failures use up to five retries. A 401, 403, or 404 opens the chat circuit immediately. Chat accepts fenced JSON and can retry without the JSON format hint if rejected. Groq GPT-OSS uses low reasoning effort, excludes reasoning text, and reserves 4,096 completion tokens, raised to 8,192 for one repair after a truncated or empty answer. Malformed JSON also gets one repair. Validated classifications and malformed-output review outcomes use a run-scoped key containing the prompt version hash, the rendered commenter input, and the configured chat endpoints and model names. Changing the prompt or model misses that cache; reusing an unchanged entry costs zero model calls. Temporary service failures are not cached. Embedding failure can still stop Stage 4.
+<div style="break-after: page;"></div>
 
 ## 4. Privacy and Data Protection
 
-Adapters remove emails and phone numbers from headlines and comment text and cap stored excerpts at 280 characters. Model inputs omit display names and profile links as fields. The run-scoped cache stores validated results and embeddings, not request or response bodies. Deleting a run cascades to its data and cache. Apply `RETENTION_DAYS` with an externally scheduled `python -m cli purge` or `POST /api/purge`; neither deletes downloaded exports or backups. Keep credentials in the ignored `.env`. Before production, document lawful collection, obtain consent where required, and confirm vendor, model-processing, retention, and recording permissions. Add authentication, access controls, a durable queue, and auditable retention before any shared deployment.
+Ingestion redacts recognized email and phone patterns before truncation; excerpts are capped at 280 characters. Model payloads omit name and profile URL fields, though headlines, excerpts, and chat's post snippets can still identify people. Service endpoints use HTTPS except for loopback development. Purge cascades through SQLite, including model cache, but excludes queued and running runs. Schedule purge to enforce the default 30-day retention. Delete inputs, exports, downloads, and backups separately.
 
 ## 5. Limitations
 
-Coverage depends on the supplied export or vendor response. A reported count can surface missing comments but cannot recover them. Regex redaction is not anonymization. Missing profile URLs are flagged even when a vendor ID is available; the fixture deliberately seeds this as Test Persona 017 (`weak_identity`). Name/headline matching can merge or split identities incorrectly. Scores estimate relevance, not verified roles or relationships. Exports carry run-level `analysis_quality` and per-commenter `analysis_status`. `unclassified` means the chat classification was unavailable, not that the person is irrelevant. Organisation and location counts are zero because the synthetic headlines contain no named organisations or locations, and none were identified in the stored excerpts. An offline mocked-headline test extracts and persists both fields when present. No real dataset was supplied; licensed vendor operation and real-data quality remain unverified.
-
-Before the evidence-rule update, Groq classified 50/50 in 102.49 seconds and 19 calls, with 47 roles, no organisations or locations, and ranks #8/#42/#43 for the semantic advisor, keyword vendor, and furniture technician. Seven rate limits recovered.
-
-The single post-change Windows clone rerun (`e773670a-c5dc-4d1b-b6ef-b23625749d35`, `LABELED_TEST_DATASET`) produced 5 posts, 50 commenters, and 76 links in 112.10 seconds and 18/30 calls. Gemini embeddings returned two HTTP 200s; Groq GPT-OSS 120B returned eight valid `stop` completions, seven HTTP 429s, and one connection timeout. It reached 40 classified and 10 needing review (`partial`), below the 45/50 gate. Populated role/organisation/location counts were 19/0/0. Persona counts: 31 `other`, three `consultant_advisor`, one each `school_director_owner`, `decision_maker_connector`, `network_operator`, `former_principal`, `edtech_entrepreneur`, and `trustee`, and 10 `unclassified`. Reach levels 0/1/2/3/unknown: 32/3/5/0/10. Advisor 009 ranked #4, vendor 013 #43, and furniture technician 014 #37. All nine non-`other` classifications had a verified quote; all 31 `other` explanations cited the source headline.
-
-The five reviewed records cited the headlines below in both runs. Confidence is the stored role-confidence value, not an accuracy estimate. Four labels changed to `other`; the quote check alone cannot establish that 008 is an advisor.
-
-| Test persona and quoted headline (both runs) | Before: persona (confidence) | Rerun: persona (confidence) |
-| --- | --- | --- |
-| 008 — “Education partnerships and events coordinator” | `consultant_advisor` (0.84) | `consultant_advisor` (0.90), #8; the quote supports partnerships, not necessarily advisory work. |
-| 016 — “Training coordinator for campus staff” | `multi_school_professional` (0.95) | `other` (0.60), #10; the quote does not establish multiple schools. |
-| 019 — “Literacy programme facilitator” | `school_director_owner` (0.90) | `other` (0.50), #19; the quote does not establish ownership or directorship. |
-| 023 — “Campus programme assistant” | `multi_school_professional` (0.40) | `other` (0.60), #11; the quote does not establish multiple schools. |
-| 025 — “General services coordinator” | `multi_school_professional` (0.40) | `other` (0.60), #16; the quote does not establish school work or reach. |
-
-Additional verified comment excerpts in the rerun (truncated): 016, “I coordinate short practice sessions after a…”; 019, “I would ask, "What worked?" Next: show…”; these indicate participation, not formal reach or ownership. Review the negative reason as well as the citation: 025's general-services headline does not by itself establish that the work is education-adjacent, although the model chose that reason.
-
-The single resume of `e773670a-c5dc-4d1b-b6ef-b23625749d35` recovered all 10 review rows with two Groq calls and no request errors. That snapshot had 50 classified and zero needing review; populated role/organisation/location counts were 24/0/0. The semantic advisor was #4, the keyword vendor #49, and the furniture technician #38. All 50 explanations cite stored source text, and both exports reconcile with SQLite. The stricter prompt applied only to the 10 review rows; the 40 previously completed classifications were retained.
-
-**Why role coverage varied (47 → 19 → 24):** All 50 stored commenter input hashes matched. The partial run had 10 review rows that previously had roles, and another 18 roles went blank among the 40 commenters classified in both runs. The resume filled five of the 10 roles and preserved the other 40 classifications. The initial and partial prompts shared their verbatim role instruction, but the partial run added `non_match_reason` to the schema. The resume added the explicit-function persona instructions. The role check independently requires the value to appear in the headline or comments and preserves valid roles even when persona quotes fail; none of these three snapshots had a recorded persona-quote downgrade. The partial run had 21 classified rows with a verified quote and no role. The stored cache contains only validated results, so a model omission and a non-verbatim candidate rejected by the role check cannot be separated retrospectively. Sampling was not established as the cause and was left unchanged.
-
-**Clean full rerun:** `7a9a39e2-d83b-421c-b203-8008a76efaa6` used the current prompt for all 50 commenters and stored 50 new validated classifications. Results: 50 classified, 0 needing review, and 32/0/0 populated roles/organisations/locations. The run took 108.36 seconds and used 18 of 60 allowed calls (2 Gemini embeddings, 10 successful Groq chat calls, 6 recovered HTTP 429s). Personas: 40 `other`, 4 `consultant_advisor`, and 1 each `decision_maker_connector`, `edtech_entrepreneur`, `former_principal`, `network_operator`, `school_director_owner`, and `trustee`. Advisor 009 ranked #6, keyword vendor 013 #50, furniture technician 014 #35, and the other 014 identity #10. Both exports reconciled with SQLite. The synthetic coverage and ranking gates passed.
+Reported counts measure agreement with a source; approximate dates do not establish freshness. The private run used provisional local rankings and kept both exports private. The vendor adapter has been tested with mocks. Production requires authorized access and processing, a terms and coverage review, human validation of rankings, and authentication, access controls, a durable queue and scheduled retention for shared use.
 
 ## 6. Local Setup
 
-Use the [README](README.md) to migrate SQLite, start FastAPI on port 8000 and Next.js on 3000, and configure the root `.env`. Tests require no network or keys. For a labeled demo, run `python -m cli run --phrase "K12 B2B Sales" --mode test --export-dir ./exports` from `backend/`, or choose test mode in the UI. See the [demo script](docs/DEMO.md) for the walkthrough.
+Install Python 3.12+ and Node.js 20.9+. Follow the [README setup](README.md#local-setup-windows-powershell) to migrate SQLite and start FastAPI and Next.js in `local_only`. In the workspace at `http://localhost:3000`, choose **Labeled test dataset** and enter `K12 B2B Sales`. From `backend/`, the equivalent is `python -m cli run --phrase "K12 B2B Sales" --mode test --export-dir ./exports`. See the [seven-minute demo plan](docs/DEMO.md).
 
-The fresh Windows clone verified the README installs, migration, and the single bounded test-mode run above. On alternate local ports (the defaults were occupied), FastAPI health, the dashboard, and the saved run's posts, rankings, and both download endpoints responded successfully. CSV/JSON reconciled with SQLite and `python -m cli audit` passed all ten checks. This was a local smoke test, not a recorded demo or a real-data validation.
+<div style="break-after: page;"></div>
+
+## Appendix: Test Run Evidence
+
+### Earlier model-backed synthetic run — `LABELED_TEST_DATASET`
+
+- Run `7a9a39e2-d83b-421c-b203-8008a76efaa6`: 5 posts, 76 comment records, 50 unique commenters classified, 0 needing review, and 1 missing profile URL. Both CSV and JSON matched SQLite. Both synthetic acceptance gates passed.
+- Wall time: 108.36 seconds; 18 of 60 allowed model calls (2 Gemini `gemini-embedding-001` calls, 10 successful Groq `openai/gpt-oss-120b` chat calls, and 6 recovered HTTP 429s).
+- Role, organisation, and location populated: 32/0/0. The fixture's headlines contain no named organisations or locations; a mocked-headline test checks that both fields are stored when supported.
+- Personas: 40 `other`, 4 `consultant_advisor`, and one each `decision_maker_connector`, `edtech_entrepreneur`, `former_principal`, `network_operator`, `school_director_owner`, and `trustee`. The semantic advisor ranked #6, the keyword-stuffed vendor #50, the furniture technician #35, and the other synthetic identity with the same name #10.
+
+### Earlier synthetic runs and calibration
+
+| `LABELED_TEST_DATASET` run | Classified / review | Role / organisation / location | Advisor / vendor / technician ranks |
+| --- | --- | --- | --- |
+| Before evidence rule (102.49 s, 19 calls, 7 recovered rate limits) | 50 / 0 | 47 / 0 / 0 | #8 / #42 / #43 |
+| Windows clone rerun `e773670a-c5dc-4d1b-b6ef-b23625749d35` (112.10 s, 18/30 calls, 7 rate limits, 1 timeout) | 40 / 10 | 19 / 0 / 0 | #4 / #43 / #37 |
+| Resume of the same run (2 chat calls) | 50 / 0 | 24 / 0 / 0 | #4 / #49 / #38 |
+
+All 50 commenter input hashes matched across these snapshots. In the partial run, the 10 review rows had previously had roles; another 18 roles went blank across the 40 classified rows. The resume filled five of the 10 and preserved the other 40 classifications. Four of five examined classifications moved to `other` when the source quote did not establish the claimed role or multi-school reach. One advisor label still rested on a partnerships headline, a reminder that a verbatim quote can be real without supporting the conclusion. The retained cache contains validated results, so it cannot tell whether a missing role came from model omission or validation. The resumed exports also reconciled with SQLite.
+
+The embedding contrast is the best cosine score across eight persona anchors and one school-ecosystem anchor minus the best score across six generic anchors. The app normalizes the margin with `clamp((margin − 0.05) / 0.50, 0, 1)`. On [20 separate synthetic calibration profiles](backend/data/calibration/profiles.json), cutoffs 0, 0.05, and 0.10 got 15/20, 18/20, and 13/20 correct. Positive margins were 0.013 to 0.111 and negative margins −0.078 to 0.047, so they overlapped. This is calibration for these fixtures and this embedding model.
+
+In the held-out 50-person fixture, min/median/max were `0.52887/0.60373/0.82201` for school persona similarity, `0.56483/0.62152/0.73188` for non-school similarity, and `−0.15814/−0.00396/0.15050` for the margin. The cutoff got 13 of 14 labeled relevance cases right; the other 36 contribute only to the distributions. The advisor, vendor, and technician margins were `0.09935`, `0.00035`, and `−0.01228`. These checks do not estimate real-world ranking quality.
+
+### Offline supplied run — `SUPPLIED`
+
+The posts below are numbered newest first by their approximate supplied dates. A dash means the source did not report a total.
+
+| Post | `phrase_match` | Retrieved comments/replies | Reported comments |
+| --- | --- | ---: | ---: |
+| P1 | `tokens_all` | 11 | — |
+| P2 | `tokens_all` | 4 | — |
+| P3 | `tokens_all` | 23 | — |
+| P4 | `tokens_partial` | 12 | — |
+| P5 | `tokens_all` | 7 | — |
+
+All five reported totals were unknown. Preparation removed three emails, zero phone numbers, and nine inconsistent pre-post timestamps without changing the raw file. After synthetic validation of the revised ranking, one `local_only` rerun ranked 53 commenters with 57 traceable links and zero model requests. The private CSV and JSON reconciled with SQLite. The minimum, median, and maximum provisional scores were 0.00, 2.15, and 35.71. See the [baseline and revised aggregates](docs/ASSIGNMENT_REPORT.md#what-the-real-sample-showed).
+
+Earlier alternate-phrase checks found one `tokens_all`, two `tokens_partial`, and two `none` for `school leadership` in the private input; `cricket coaching` had five `none`. Both phrases had zero matches in the test fixture. The three no-match runs completed without model calls or ranked exports.
+
+### Local verification
+
+Offline verification output (temporary SQLite and synthetic fixtures):
+
+```text
+pytest: 199 passed; no skips or warnings
+Ruff: lint and format checks passed
+frontend: 2 tests passed; lint and production build passed
+browser: source labels, fallback, missing profile link, unknown totals, CSV/JSON passed
+SQLite: documented DDL matched all 11 objects at 0007_comment_retrieval
+CLI: LABELED_TEST_DATASET | 5 posts | 76 links | 50 commenters | 0 model calls | 0.16 s
+Analysis method: rules+local | reduced quality, provisional scores
+CLI audit: 10/10 checks passed
+```
+
+In the current offline synthetic CLI check, the semantic advisor ranked #3 (39.48) and the keyword vendor #35 (6.13). A separate labeled fixture tested four target personas against a job-seeker and a keyword-repeating vendor, and verified that substantive engagement earns points without a persona match. The export integrity tests reconciled generated CSV and JSON with SQLite for both mocked `llm+embedding` and `local_only`.
+
+### Fresh-clone verification
+
+A fresh local clone received the current uncommitted source and docs, excluding ignored files. Python 3.12 and Node 24 were used. Frontend `npm ci` used the offline npm cache. The documented `pip` install could not resolve build dependencies offline; cached `uv` packages installed the app, pytest and Ruff in a fresh environment. The offline cache lacked `coverage`, so no branch-coverage result was generated. Alembic, FastAPI, Next.js in development and production build modes, the browser smoke check, and the suite above passed. The schema check matched all 11 documented objects against Alembic head.
+
+| Phrase | Mode | Posts / comment links / ranked | Result in CLI and localhost API |
+| --- | --- | --- | --- |
+| `school leadership` | Test | 0 / 0 / 0 | No match; no ranked exports |
+| `cricket coaching` | Test | 0 / 0 / 0 | No match; no ranked exports |
+| `school leadership` | Supplied fictional README JSON | 1 / 1 / 1 | Exact match; CSV and JSON reconciled |
+| `cricket coaching` | Supplied fictional README JSON | 1 / 1 / 0 | Post and comment retained; analysis and ranking skipped |
+
+The saved labeled demo (`d9d44b1d-75b2-454a-bdac-a791e9507ac5`) has 5 posts, 76 comment links, and 50 ranked commenters. Its CLI CSV and JSON match the localhost API downloads byte for byte. The local `backend/exports/demo/b9/` folder contains the verified pair and a synthetic-only database for recording. The video and submission remain pending.
