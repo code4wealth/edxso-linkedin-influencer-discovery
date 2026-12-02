@@ -29,6 +29,19 @@ def test_record_schema_truncates_text() -> None:
     assert comment.weak_identity
 
 
+def test_post_record_redacts_before_truncating() -> None:
+    post = PostRecord(
+        url=POST_URL,
+        author_name="Test Author +91 99999 01010",
+        author_headline="Fixture Director name@example.invalid",
+        snippet=f"{'x' * 290} test@exam\u200bple.invalid 202-555-0110 tail",
+    )
+
+    assert post.author_name == "Test Author"
+    assert post.author_headline == "Fixture Director"
+    assert post.snippet.split() == ["x" * 290, "tail"]
+
+
 def test_sanitizer_redacts_before_truncating() -> None:
     raw = {
         "comment_text": f"{'x' * 270} t\x00est@example.invalid\n555-0100\t tail",
@@ -58,10 +71,19 @@ def test_discovery_limit_and_unmatched_phrase_handling() -> None:
     assert len(posts) == 5
     assert any("Requested 8 posts; only 5" in warning for warning in result.warnings)
     limited, result = provider.discover_posts("unrelated phrase", limit=2)
-    assert [post.url for post in limited] == [post.url for post in posts[:2]]
-    assert [post.phrase_match for post in limited] == ["none", "none"]
-    assert all("phrase_match=none" in warning for warning in result.warnings)
-    assert len(result.warnings) == 2
+    assert limited == []
+    assert result.warnings == ["Requested 2 posts; only 0 are available."]
+
+
+def test_discovery_checks_older_fixture_posts_before_using_limit(tmp_path: Path) -> None:
+    dataset = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    oldest = min(dataset["posts"], key=lambda post: post["posted_at"])
+    oldest["snippet"] = "A fictional post about school leadership."
+    fixture = tmp_path / "labeled-fixture.json"
+    fixture.write_text(json.dumps(dataset), encoding="utf-8")
+
+    selected, _ = TestProvider(fixture).discover_posts("school leadership", limit=2)
+    assert [(post.url, post.phrase_match) for post in selected] == [(oldest["url"], "exact")]
 
 
 def test_fetch_comments_preserves_links_and_case_data_safely() -> None:

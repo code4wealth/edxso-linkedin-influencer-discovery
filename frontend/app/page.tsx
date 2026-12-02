@@ -3,8 +3,9 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Activity, ArrowDownToLine, ArrowRight, BookOpenCheck, ChartNoAxesCombined, ChevronDown, Database, FileJson, Files, Fingerprint, History, Menu, Moon, Network, PanelLeftClose, PanelLeftOpen, Play, Search, ShieldCheck, Sparkles, Sun, Users, X } from "lucide-react";
-import { httpsUrl, request, runPath, runSource, type Mode, type Person, type Post, type Provider, type Run, type SourceLabel } from "./api-client";
-import { emptyFilters, matchesFilters, useReducedMotion, type Filters } from "./discovery";
+import { httpsUrl, request, runPath, sourceLabels, type Mode, type Person, type Post, type Provider, type Run, type Source } from "./api-client";
+import { emptyFilters, matchesFilters, useReducedMotion, validatePhrase, type Filters } from "./discovery";
+import { RunAnalysisNotice } from "./run-analysis-notice";
 import { HeroBannerHeader } from "./HeroBannerHeader";
 import { InfluencerTraceabilityDrawer } from "./InfluencerTraceabilityDrawer";
 import { Downloads, QuickRefine, Workbench } from "./workbench";
@@ -12,18 +13,11 @@ import { PipelineInspector, SideDrawer, StageLog } from "./workflow";
 
 const phrases = ["K12 B2B Sales", "School ERP Adoption", "K12 Franchise"];
 const modes = [
-  { id: "curated", label: "Real Curated CSV", mode: "supplied", source: "REAL_CURATED_DATASET", help: "Use the configured CSV or JSON file. Supply only authorized records." },
-  { id: "inline", label: "Supplied URLs / JSON", mode: "supplied", source: "SUPPLIED_URLS", help: "Add post and comment records with their source URLs." },
-  { id: "test", label: "Labeled Test Dataset", mode: "test", source: "LABELED_TEST_DATASET", help: "Synthetic records for testing. No real LinkedIn data." },
-  { id: "api", label: "Compliant API", mode: "api", source: "COMPLIANT_API", help: "Use the configured provider API. The operator is responsible for data authorization." },
+  { id: "curated", label: "Configured supplied file", mode: "supplied", source: "SUPPLIED", help: "Use the configured CSV or JSON file. Supply only authorized records." },
+  { id: "inline", label: "Supplied URLs / JSON", mode: "supplied", source: "SUPPLIED", help: "Add post and comment records with their source URLs." },
+  { id: "test", label: "Labeled test dataset", mode: "test", source: "LABELED_TEST_DATASET", help: "Synthetic records for testing. No real LinkedIn data." },
+  { id: "api", label: "Licensed provider API", mode: "api", source: "API", help: "Use the configured provider API. The operator is responsible for data authorization." },
 ] as const;
-const sourceLabels: Record<SourceLabel, string> = {
-  LABELED_TEST_DATASET: "Synthetic test data · not real LinkedIn data",
-  REAL_CURATED_DATASET: "Operator-configured supplied file",
-  SUPPLIED_URLS: "User-supplied posts and comments",
-  SUPPLIED: "Supplied data · original input method not recorded",
-  COMPLIANT_API: "Configured provider API · results reflect what the provider supplies",
-};
 const smartViews = [
   { id: "all", label: "All discovered leads", icon: Users, filters: {} },
   { id: "high", label: "High-fit school leaders (80+)", icon: Fingerprint, filters: { min: 80, classified: true } },
@@ -35,7 +29,7 @@ const dock = [
   { label: "Phrase input", icon: Search, target: "setup-cards" },
   { label: "Source posts", icon: Files, target: "source-posts" },
   { label: "Deduplicated commenters", icon: Users, target: "commenter-kpi" },
-  { label: "AI persona analysis", icon: Fingerprint, target: "persona-cluster" },
+  { label: "Persona analysis", icon: Fingerprint, target: "persona-cluster" },
   { label: "Ranked leads", icon: ChartNoAxesCombined, target: "ranked" },
   { label: "CSV/JSON export", icon: ArrowDownToLine, target: "schema" },
 ];
@@ -88,7 +82,7 @@ export default function Home() {
   const [modeId, setModeId] = useState<(typeof modes)[number]["id"]>("test");
   const [providerOptions, setProviderOptions] = useState<Provider[]>([]);
   const [history, setHistory] = useState<Run[]>([]);
-  const [active, setActive] = useState<{ id: string; source?: SourceLabel } | null>(null);
+  const [active, setActive] = useState<{ id: string; source?: Source } | null>(null);
   const [run, setRun] = useState<Run | null>(null);
   const [results, setResults] = useState<{ posts: Post[]; people: Person[] } | null>(null);
   const [newDraft, setNewDraft] = useState(emptyDraft);
@@ -109,7 +103,7 @@ export default function Home() {
   const navCloseButton = useRef<HTMLButtonElement>(null);
   const reduced = useReducedMotion();
   const selected = modes.find(item => item.id === modeId)!;
-  const source = run ? runSource(run) : active?.source ?? selected.source;
+  const source = run?.data_source ?? active?.source ?? selected.source;
   const waiting = run?.status === "awaiting_data";
   const finished = run?.status === "completed" || run?.status === "failed";
   const loading = busy || (!!active && !runError && !waiting && (!finished || (run?.status === "completed" && !results)));
@@ -156,7 +150,7 @@ export default function Home() {
       if (runs.status === "fulfilled") {
         setHistory(runs.value);
         const latest = runs.value[0];
-        if (latest) setActive(previous => previous ?? { id: latest.id, source: runSource(latest) });
+        if (latest) setActive(previous => previous ?? { id: latest.id, source: latest.data_source });
       }
       if (providers.status === "fulfilled") setProviderOptions(providers.value);
       setConnectionError(runs.status === "rejected" || providers.status === "rejected" ? "Could not load run history or source availability. Check the API connection." : "");
@@ -190,7 +184,7 @@ export default function Home() {
     return () => { controller.abort(); clearTimeout(timer); };
   }, [active, retry]);
 
-  function selectRun(id: string, dataSource?: SourceLabel) {
+  function selectRun(id: string, dataSource?: Source) {
     const saved = history.find(item => item.id === id);
     setRun(null);
     setResults(null);
@@ -199,7 +193,7 @@ export default function Home() {
     setDrawer(null);
     setWaitingDraft(emptyDraft);
     setActiveNav("home");
-    setActive(id ? { id, source: dataSource ?? (saved ? runSource(saved) : undefined) } : null);
+    setActive(id ? { id, source: dataSource ?? saved?.data_source } : null);
   }
 
   function scrollTo(id: string) {
@@ -242,8 +236,12 @@ export default function Home() {
     setFormError(null);
     setBusy(true);
     try {
-      const topic = (awaitingId ? run?.phrase ?? phrase : nextPhrase ?? phrase).trim().replace(/\s+/g, " ");
-      if ([...topic].length < 3 || [...topic].length > 120) throw new Error("Enter a search phrase of 3–120 characters.");
+      let topic = awaitingId ? run?.phrase ?? phrase : nextPhrase ?? phrase;
+      if (!awaitingId) {
+        const validated = validatePhrase(topic);
+        if (validated.error) throw new Error(validated.error);
+        topic = validated.phrase;
+      }
       const inline = Boolean(awaitingId) || modeId === "inline";
       const { pasted, file, urls } = awaitingId ? waitingDraft : newDraft;
       const payload = inline ? suppliedPayload(pasted.trim() || (file ? await file.text() : ""), urls, topic) : undefined;
@@ -252,7 +250,7 @@ export default function Home() {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(awaitingId ? payload : { phrase: topic, mode, supplied_data: payload, use_configured_supplied_file: modeId === "curated" }),
       });
-      selectRun(created.run_id, awaitingId ? "SUPPLIED_URLS" : selected.source);
+      selectRun(created.run_id, awaitingId ? "SUPPLIED" : selected.source);
       if (!awaitingId) setNewDraft(emptyDraft);
     } catch (error) {
       const message = error instanceof TypeError ? "Could not reach the discovery API. Check the backend connection." : error instanceof Error ? error.message : "Could not start discovery.";
@@ -285,8 +283,10 @@ export default function Home() {
       <p>URLs select posts already present in your JSON. Include the matching comment records.</p>
     </div>;
   }
-  const exportId = results && run?.status === "completed" ? active?.id : undefined;
-  const csvAvailable = results?.people.some(person => person.posts.some(post => post.comments.length > 0)) ?? false;
+  const noMatchMessage = run?.no_match_message;
+  const warnings = run?.warnings.filter(warning => warning !== noMatchMessage) ?? [];
+  const exportId = results && run?.status === "completed" && !noMatchMessage ? active?.id : undefined;
+  const csvAvailable = Boolean(results?.posts.length);
   const statusText = run ? run.status.replaceAll("_", " ") : pending ? "Running" : "Ready";
   function closeMobileNav() {
     setMobileNavOpen(false);
@@ -337,7 +337,7 @@ export default function Home() {
       <div className="copilot-body">
       <div className="copilot-intro">
         <div className="orb-field" aria-hidden="true"><motion.div className="copilot-orb" initial={false} animate={reduced ? { scale: 1 } : { scale: [1, 1.07, 1] }} transition={{ duration: 3.6, repeat: reduced ? 0 : 2, ease: "easeInOut" }}><Sparkles size={24} /></motion.div></div>
-        <span className="eyebrow">Research assistant</span><h2>EDXSO Discovery Copilot</h2><p>Enter a K–12 topic phrase or refine ranked school leads.</p>
+        <span className="eyebrow">Research assistant</span><h2>EDXSO Discovery Copilot</h2><p>Enter a search phrase or refine ranked school leads.</p>
       </div>
       <div className="copilot-section"><h3>Start a discovery</h3>{quickTopics}{modeSelect("copilot-mode")}
         {modeId === "inline" && <button type="button" className="text-button" onClick={event => openDrawer({ kind: "supplied" }, event.currentTarget)}><FileJson size={15} /> Edit supplied URLs / JSON</button>}
@@ -355,7 +355,7 @@ export default function Home() {
       <div className="rail-bottom">
         <label className="history-picker"><span><History size={16} /> All runs &amp; history</span><select value={active?.id ?? ""} onChange={event => selectRun(event.target.value)} aria-label="Choose a saved run">
           <option value="">{history.length ? "Select a saved run" : "No saved runs"}</option>
-          {history.map(item => <option value={item.id} key={item.id}>{item.phrase} · {item.created_at?.slice(0, 10) ?? item.id.slice(0, 8)} · {item.status}</option>)}
+          {history.map(item => <option value={item.id} key={item.id}>{item.phrase} · {item.data_source} · {item.created_at?.slice(0, 10) ?? item.id.slice(0, 8)} · {item.status}</option>)}
         </select>
         </label>
       </div>
@@ -366,20 +366,22 @@ export default function Home() {
     <main id="main" className="main-canvas" tabIndex={-1} inert={mobileNavOpen || undefined}>
         <HeroBannerHeader source={source} />
         <section id="setup-cards" className="command-card" aria-labelledby="command-title">
-          <div className="command-heading"><div><span className="eyebrow"><Database size={14} /> Discovery workspace</span><h2 id="command-title">Discovery Run: {run?.phrase || phrase || "New run"}</h2><p>AI-ranked K–12 school decision-makers with full post-to-commenter traceability.</p></div><Downloads id={exportId} csvAvailable={csvAvailable} label="Download" /></div>
+          <div className="command-heading"><div><span className="eyebrow"><Database size={14} /> Discovery workspace</span><h2 id="command-title">Discovery Run: {run?.phrase || phrase || "New run"}</h2><p>Search the selected source by phrase. Rankings measure fit for K–12 outreach.</p></div><Downloads id={exportId} csvAvailable={csvAvailable} label="Download" /></div>
           <form id="discovery-form" onSubmit={event => submit(event)} className="command-form">
-            <label className="command-phrase" htmlFor="phrase-input"><span>Phrase input</span><span className="phrase-control"><Search size={16} /><input id="phrase-input" value={phrase} maxLength={120} onChange={event => setPhrase(event.target.value)} placeholder="K12 B2B Sales" required /></span></label>
+            <label className="command-phrase" htmlFor="phrase-input"><span>Phrase input</span><span className="phrase-control"><Search size={16} /><input id="phrase-input" value={phrase} onChange={event => setPhrase(event.target.value)} placeholder="K12 B2B Sales" aria-required="true" aria-describedby={formError && !formError.runId ? "discovery-error" : undefined} /></span></label>
             {modeSelect("command-mode")}
             <button className="button primary command-submit" disabled={pending || unavailable}><Play size={15} />{pending ? "Running…" : "Run Discovery"}</button>
           </form>
           <div className="command-options">{quickTopics}{modeId === "inline" && <button type="button" className="text-button" onClick={event => openDrawer({ kind: "supplied" }, event.currentTarget)}><FileJson size={15} />{newDraft.file || newDraft.pasted.trim() ? "Edit supplied data" : "Add supplied data"}</button>}</div>
           {modeId !== "test" && <p className="mode-help">{selected.help}</p>}
           {unavailable && <p className="notice" role="status">{selected.label} is not configured on the backend.</p>}
-          {formError && !formError.runId && <p className="notice error" role="alert">{formError.message}</p>}
+          {formError && !formError.runId && <p id="discovery-error" className="notice error" role="alert">{formError.message}</p>}
           {active && <p className="source-note"><ShieldCheck size={15} /><code>DATA_SOURCE: {source}</code><span>{sourceLabels[source]}</span></p>}
-          {!!run?.warnings.length && <details className={`notice run-notes${run.status === "failed" ? " error" : ""}`} open={run.status === "failed" ? true : undefined}>
-            <summary>{run.status === "failed" ? "Discovery failed" : `Run notes (${run.warnings.length})`}</summary>
-            <ul>{run.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>
+          <RunAnalysisNotice run={run} />
+          <div role="status">{noMatchMessage && <p className="notice">{noMatchMessage}</p>}</div>
+          {!!warnings.length && <details className={`notice run-notes${run?.status === "failed" ? " error" : ""}`} open={run?.status === "failed" ? true : undefined}>
+            <summary>{run?.status === "failed" ? "Discovery failed" : `Run notes (${warnings.length})`}</summary>
+            <ul>{warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>
           </details>}
         </section>
         {(runError || connectionError) && <div className="notice error connection" role="alert">{runError || connectionError}<button className="button button-outline" type="button" onClick={() => { setRunError(""); setRetry(value => value + 1); }}>Retry connection</button></div>}
@@ -390,14 +392,15 @@ export default function Home() {
           {formError?.runId === run.id && <p className="notice error" role="alert">{formError.message}</p>}
         </form>}
 
-        <Workbench key={active?.id ?? "empty"} activeId={exportId} csvAvailable={csvAvailable} posts={pipeline.posts} people={pipeline.people} visible={visible}
-          loaded={pipeline.loaded} loading={loading} filters={filters} update={updateFilters} reset={() => setFilters(emptyFilters)} onPerson={openPerson} searchRef={searchRef} />
+        <Workbench key={active?.id ?? "empty"} source={source} activeId={exportId} csvAvailable={csvAvailable} posts={pipeline.posts} people={pipeline.people} visible={visible}
+          loaded={pipeline.loaded} loading={loading} noMatch={Boolean(noMatchMessage)} extractedCommenters={run?.config?.extracted_commenters}
+          filters={filters} update={updateFilters} reset={() => setFilters(emptyFilters)} onPerson={openPerson} searchRef={searchRef} />
 
         <section id="schema" className="schema-footer">
           <div><span className="eyebrow"><ShieldCheck size={15} /> Data governance</span><h2>Compliance, privacy &amp; exports</h2><p>Every score links to its source records. EDXSO uses authorized providers and never scrapes LinkedIn.</p></div>
-          <div className="schema-actions"><details><summary><Files size={15} /> CSV and JSON schema</summary><p>CSV uses one row per post-comment link. JSON groups the same links under posts and commenters. Both include scores, run ID, and data source.</p></details></div>
+          <div className="schema-actions"><details><summary><Files size={15} /> CSV and JSON schema</summary><p>CSV includes a row for each post-comment link and each post with no comments. JSON groups links under posts and commenters. Both include comment coverage, scores, analysis methods, run ID, and data source.</p></details></div>
         </section>
-        <footer className="app-footer"><Brand /><span>EDXSO · K–12 outreach research</span><span className="footer-source"><span className="live-dot" />{source}</span></footer>
+        <footer className="app-footer"><Brand /><span>EDXSO · K–12 outreach research</span><span className="footer-source"><span className="live-dot" />{sourceLabels[source]}</span></footer>
     </main>
     </div>
     <AnimatePresence>

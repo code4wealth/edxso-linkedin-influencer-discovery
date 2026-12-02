@@ -2,9 +2,38 @@ import { useSyncExternalStore } from "react";
 import type { Person, Run } from "./api-client";
 
 export const displayHighFit = 80;
-export const fitTier = (person: Pick<Person, "total_score" | "needs_review">) => person.needs_review ? "review" : person.total_score >= displayHighFit ? "high" : person.total_score >= 50 ? "moderate" : "low";
+export const fitTier = (person: Pick<Person, "total_score" | "needs_review" | "analysis_method">) => person.needs_review && !person.analysis_method?.startsWith("rules+") ? "review" : person.total_score >= displayHighFit ? "high" : person.total_score >= 50 ? "moderate" : "low";
+export const isProvisional = (person: Pick<Person, "needs_review" | "provisional">) => person.provisional ?? person.needs_review;
+export function runAnalysisLabel(run: Run | null) {
+  const methods = run?.analysis_methods?.join(", ");
+  if (run?.analysis_method === "mixed" && methods) return `Mixed: ${methods}`;
+  return run?.analysis_method ?? (methods ? `Recorded: ${methods}` : null);
+}
 export const human = (value: string) => value.replaceAll("_", " ");
+export const evidenceLabels = {
+  supported: "Supported role evidence",
+  partial: "Partial role evidence",
+  insufficient_evidence: "Insufficient evidence",
+  clear_non_match: "Clear non-match",
+};
 export const initials = (name: string) => name.trim().split(/\s+/).filter(Boolean).slice(0, 2).map(word => [...word][0]).join("").toUpperCase() || "?";
+
+export function normalizePhrase(value: string) {
+  // Match Python's whitespace splitting, including its four extra separator characters.
+  return value.split(/[\p{White_Space}\u001c-\u001f]+/u).filter(Boolean).join(" ");
+}
+
+export function validatePhrase(value: string) {
+  const phrase = normalizePhrase(value);
+  if (!phrase) return { phrase, error: "Search phrase must not be empty." };
+  const length = [...phrase].length;
+  if (length < 3 || length > 120) return { phrase, error: "Search phrase must have 3-120 characters." };
+  const text = phrase.replace(/[0-9#*]\uFE0F?\u20E3/gu, "");
+  if ((text.match(/[\p{L}\p{Nd}]/gu)?.length ?? 0) < 2) {
+    return { phrase, error: "Search phrase must contain at least two letters or digits." };
+  }
+  return { phrase };
+}
 
 const motionQuery = "(prefers-reduced-motion: reduce)";
 function subscribeToMotion(callback: () => void) {
@@ -24,7 +53,10 @@ export const stages = [
 ] as const;
 
 export function stageState(key: typeof stages[number][0], run: Run | null, loading: boolean, loaded: boolean) {
-  if (key === "results") return loaded ? "completed" : loading && run?.status === "completed" ? "running" : "pending";
+  if (key === "results") {
+    if (run?.no_match_message) return "skipped";
+    return loaded ? "completed" : loading && run?.status === "completed" ? "running" : "pending";
+  }
   const state = run?.stage_statuses[key];
   return key === "phrase_input" && loading && (!run || run.status === "queued") ? "running" : state ?? "pending";
 }
@@ -49,7 +81,7 @@ export function matchesFilters(person: Person, filters: Filters, phrase: string)
   const searchFields = filters.field ? [person[filters.field]] : [phrase, person.display_name, person.role, person.organization, person.location, person.headline,
     ...person.posts.flatMap(post => [post.author_name, post.author_headline, post.snippet])];
   return person.total_score >= filters.min &&
-    (!filters.classified || !person.needs_review) &&
+    (!filters.classified || fitTier(person) !== "review") &&
     (!filters.multi || person.posts.length >= 2) &&
     (!filters.post || person.posts.some(post => post.id === filters.post)) &&
     (!filters.persona || inPersona(person, filters.persona)) &&

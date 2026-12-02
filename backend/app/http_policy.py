@@ -2,7 +2,7 @@ import httpx
 
 
 def service_url(value: str) -> httpx.URL:
-    """Allow configured HTTP services, never LinkedIn or its CDN."""
+    """Require HTTPS for remote services and reject LinkedIn and its CDN."""
     try:
         url = httpx.URL(value)
     except (httpx.InvalidURL, ValueError):
@@ -21,6 +21,8 @@ def service_url(value: str) -> httpx.URL:
         host == domain or host.endswith("." + domain) for domain in ("linkedin.com", "licdn.com")
     ):
         raise ValueError("LinkedIn and its CDN are prohibited service hosts.")
+    if url.scheme == "http" and url.host not in {"localhost", "127.0.0.1"}:
+        raise ValueError("Service URLs require HTTPS except for localhost and 127.0.0.1.")
     return url
 
 

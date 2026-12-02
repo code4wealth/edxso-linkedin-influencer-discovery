@@ -3,12 +3,19 @@
 import { useState, type FormEvent, type RefObject } from "react";
 import { motion } from "framer-motion";
 import { ArrowDownToLine, ArrowRight, ArrowUpRight, ChevronLeft, ChevronRight, Files, ListFilter, Search, SlidersHorizontal, Users, X } from "lucide-react";
-import { dateLabel, exportUrl, httpsUrl, relativeDate, type Person, type Post } from "./api-client";
-import { emptyFilters, human, initials, personas, useReducedMotion, type Filters } from "./discovery";
+import { dateLabel, exportUrl, httpsUrl, relativeDate, sourceLabels, type Person, type Post, type Source } from "./api-client";
+import { emptyFilters, evidenceLabels, human, initials, normalizePhrase, personas, useReducedMotion, validatePhrase, type Filters } from "./discovery";
 import { Insights } from "./insights";
 import { ScoreRing } from "./workflow";
 
 const pageSize = 8;
+const phraseMatchLabels: Record<Post["phrase_match"], string> = {
+  exact: "Exact match",
+  variant: "Phrase variant",
+  tokens_all: "All search terms",
+  tokens_partial: "Some search terms",
+  none: "No match",
+};
 
 export function Downloads({ id, label = "Export", csvAvailable = true }: { id?: string; label?: string; csvAvailable?: boolean }) {
   return <div className="downloads">{(["csv", "json"] as const).map(format => {
@@ -32,8 +39,7 @@ export function QuickRefine({ update, onPhrase }: { update: (filters: Partial<Fi
   function apply(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const value = command.trim();
-    if (!value) return;
-    const phrase = /^(?:@discover\s+|(?:search|discover|run(?: phrase)?)\s*:\s*)(.+)$/i.exec(value);
+    const phrase = /^(?:@discover(?: +|$)|(?:search|discover|run(?: phrase)?) *: *)(.*)$/is.exec(normalizePhrase(command));
     const score = /^(?:(?:show|filter)\s+)?(?:min(?:imum)?\s+)?score\s*(?:>=|≥|at least|:)\s*(\d+(?:\.\d+)?)$/i.exec(value);
     const field = /^(?:(?:show|filter)\s+(?:by\s+)?)?(role|org(?:anization)?):\s*(.+)$/i.exec(value);
     if (score) {
@@ -57,9 +63,8 @@ export function QuickRefine({ update, onPhrase }: { update: (filters: Partial<Fi
       update({ query, field: "" });
       setMessage("Text filter applied.");
     } else {
-      const topic = phrase?.[1] ?? value;
-      const length = [...topic.trim().replace(/\s+/g, " ")].length;
-      if (length < 3 || length > 120) { setMessage("Enter a search phrase of 3–120 characters."); return; }
+      const { phrase: topic, error } = validatePhrase(phrase?.[1] ?? command);
+      if (error) { setMessage(error); return; }
       setMessage(onPhrase(topic) ? "Discovery requested." : "New phrase ready in Discovery Setup.");
     }
     setCommand("");
@@ -76,8 +81,9 @@ export function QuickRefine({ update, onPhrase }: { update: (filters: Partial<Fi
   </div>;
 }
 
-export function Workbench({ activeId, csvAvailable, posts, people, visible, loading, loaded, filters, update, reset, onPerson, searchRef }: {
-  activeId?: string; csvAvailable: boolean; posts: Post[]; people: Person[]; visible: Person[]; loading: boolean; loaded: boolean; filters: Filters;
+export function Workbench({ source, activeId, csvAvailable, posts, people, visible, loading, loaded, noMatch, extractedCommenters, filters, update, reset, onPerson, searchRef }: {
+  source: Source; activeId?: string; csvAvailable: boolean; posts: Post[]; people: Person[]; visible: Person[]; loading: boolean; loaded: boolean; filters: Filters;
+  noMatch: boolean; extractedCommenters?: number;
   update: (filters: Partial<Filters>) => void; reset: () => void;
   onPerson: (person: Person, trigger: HTMLElement, postId?: string) => void; searchRef: RefObject<HTMLInputElement | null>;
 }) {
@@ -96,9 +102,9 @@ export function Workbench({ activeId, csvAvailable, posts, people, visible, load
   function filterPost(id: string) { update({ post: filters.post === id ? "" : id }); }
 
   return <div className="workbench" aria-busy={loading}>
-    <Insights posts={posts} people={people} filters={filters} loading={loading} loaded={loaded} update={update} filterPost={filterPost} />
+    <Insights posts={posts} people={people} filters={filters} loading={loading} loaded={loaded} noMatch={noMatch} extractedCommenters={extractedCommenters} update={update} filterPost={filterPost} />
     <section className="workspace-section" id="source-posts" aria-labelledby="posts-title">
-      <header className="section-heading"><div><span className="eyebrow"><Files size={14} /> Source intelligence</span><h2 id="posts-title">Discovered LinkedIn posts {loaded && <span className="count-inline">({posts.length})</span>}</h2><p>Select a post to filter the people who commented on it.</p></div>
+      <header className="section-heading"><div><span className="eyebrow"><Files size={14} /> {loaded ? sourceLabels[source] : "Source intelligence"}</span><h2 id="posts-title">Discovered posts {loaded && <span className="count-inline">({posts.length})</span>}</h2><p>{noMatch && posts.length ? "These source posts were retained for reference." : "Select a post to filter the people who commented on it."}</p></div>
         {posts.length > 0 && <button className="post-reset" type="button" aria-pressed={!filters.post} onClick={() => update({ post: "" })}>All posts ({posts.length})</button>}
       </header>
       {posts.length ? <div className="post-grid" tabIndex={0} role="region" aria-label="Discovered post cards">{posts.map((post, index) => {
@@ -106,9 +112,10 @@ export function Workbench({ activeId, csvAvailable, posts, people, visible, load
         const commenters = people.filter(person => person.posts.some(link => link.id === post.id));
         return <motion.article key={post.id} className={`post-card${filters.post === post.id ? " post-selected" : ""}`} initial={reduced ? false : { y: 8 }} animate={{ y: 0 }} transition={{ delay: reduced ? 0 : Math.min(index, 4) * 0.04 }}>
           <button type="button" className="post-select" aria-pressed={filters.post === post.id} onClick={() => filterPost(post.id)}>
-            <span className="post-top"><span className="post-id">{labels.get(post.id)}</span><span className="tag">{post.phrase_match === "none" ? "No match" : `${post.phrase_match} match`}</span><ArrowRight size={15} /></span>
+            <span className="post-top"><span className="post-id">{labels.get(post.id)}</span><span className="tag">{phraseMatchLabels[post.phrase_match]}</span><ArrowRight size={15} /></span>
             <strong>{post.author_name}</strong><small>{post.author_headline || "Author headline not supplied"}</small><span className="post-snippet">{post.snippet || "Post snippet unavailable"}</span>
-            <span className="post-count">{post.comments_retrieved} extracted · {post.comment_count_reported ?? "—"} reported</span>
+            <span className="post-count">{post.comments_retrieved} retrieved · {post.comment_count_reported == null ? "reported total unknown" : `${post.comment_count_reported} reported`}</span>
+            <small>{post.comment_completeness}</small>
           </button>
            <div className="post-footer"><RelativeDate value={post.posted_at} />{url && <a href={url} target="_blank" rel="noreferrer" aria-label={`Open source ${labels.get(post.id)}`}><ArrowUpRight size={16} /></a>}</div>
            {commenters.length > 0 && <div className="avatar-stack" aria-label={`${commenters.length} distinct commenters on ${labels.get(post.id)}`}>
@@ -118,8 +125,8 @@ export function Workbench({ activeId, csvAvailable, posts, people, visible, load
       })}</div> : loading ? <div className="post-grid" aria-label="Loading source posts">{[1, 2, 3, 4, 5].map(value => <div className="post-card placeholder" key={value}><i className="skeleton" /><i className="skeleton" /><i className="skeleton" /></div>)}</div> : <div className="empty"><Files size={22} /><p>{loaded ? "No matching posts were returned." : "Source posts appear here after discovery."}</p></div>}
     </section>
     <section className="workspace-section" id="ranked" aria-labelledby="ranked-title">
-      <header className="section-heading"><div><span className="eyebrow"><Users size={14} /> Ranked intelligence</span><h2 id="ranked-title">Ranked school influencers</h2><p>Open a profile to inspect its score and source comments.</p></div><Downloads id={activeId} csvAvailable={csvAvailable} label="Download" /></header>
-      {activeId && !csvAvailable && <p className="empty-export">No post-comment links to export as CSV. JSON includes this run’s source and metadata.</p>}
+      <header className="section-heading"><div><span className="eyebrow"><Users size={14} /> {loaded ? sourceLabels[source] : "Ranked intelligence"}</span><h2 id="ranked-title">Ranked school influencers</h2><p>Open a profile to inspect its score and source comments.</p></div><Downloads id={activeId} csvAvailable={csvAvailable} label="Download" /></header>
+      {activeId && !csvAvailable && <p className="empty-export">No source posts to export as CSV. JSON includes this run’s metadata.</p>}
       <div className="filters">
         <label className="search-filter"><Search size={16} /><span className="sr-only">Search ranked influencers</span><input ref={searchRef} id="workspace-search" type="search" aria-keyshortcuts="Control+K Meta+K" placeholder="Name, role, organization, or post" value={filters.query} onChange={event => update({ query: event.target.value, field: "" })} /><kbd>Ctrl / ⌘ K</kbd></label>
         <label className="range"><ListFilter size={15} /><span>Min score <b>{filters.min}</b></span><input type="range" min={0} max={100} value={filters.min} onChange={event => update({ min: Number(event.target.value), classified: false })} /></label>
@@ -134,7 +141,7 @@ export function Workbench({ activeId, csvAvailable, posts, people, visible, load
       <div className="filter-summary"><span role="status">{loaded ? `${visible.length} of ${people.length} profiles` : "No results yet"}</span>
         {filters.field && <span className="tag">Filter by {filters.field}</span>}
         {filters.signal && <button className="tag" type="button" aria-label={`Remove signal filter ${filters.signal}`} onClick={() => update({ signal: "" })}>#{filters.signal} <X size={12} /></button>}
-        {filters.classified && <span className="tag">Classified only</span>}
+        {filters.classified && <span className="tag">Profiles with a persona result</span>}
         {filters.persona === "school-leaders" && <span className="tag">Principals, directors &amp; trustees</span>}
         {hasFilters && <button className="text-button" type="button" onClick={() => { reset(); setPageIndex(0); }}>Clear filters <X size={13} /></button>}</div>
       {rows.length ? <div className="table-wrap"><table className="results-table" role="table" aria-label="Ranked influencers">
@@ -147,17 +154,18 @@ export function Workbench({ activeId, csvAvailable, posts, people, visible, load
               const trigger = event.currentTarget.querySelector<HTMLButtonElement>(".person-link");
               if (trigger) onPerson(person, trigger);
             }}>
-            <td className="rank-cell" role="cell"><div className="rank-group"><code>#{person.rank}</code><ScoreRing score={person.total_score} provisional={person.needs_review} /></div></td>
+            <td className="rank-cell" role="cell"><div className="rank-group"><code>#{person.rank}</code><ScoreRing person={person} /></div></td>
             <th scope="row" role="rowheader"><button className="person-link" type="button" onClick={event => onPerson(person, event.currentTarget)}>{person.display_name} <ChevronRight size={14} /></button>
-              {href ? <a className="profile" href={href} target="_blank" rel="noreferrer">{person.is_test_record ? "Synthetic profile" : "LinkedIn profile"} <ArrowUpRight size={12} /></a> : <span className="tag url-tag">URL not supplied</span>}
-              <dl className="profile-facts compact">{[["Role", person.role], ["Org", person.organization], ["Location", person.location]].map(([label, value]) => <div key={label}><dt>{label}</dt><dd className={value ? "" : "muted"}>{value || "Not stated"}</dd></div>)}</dl></th>
-            <td role="cell" data-label="Ecosystem & sources"><div className="signal-list"><span className="tag persona-tag">{person.needs_review ? "Needs review" : human(person.persona_label || "unclassified")}</span>{person.weak_identity && <span className="tag">Weak identity</span>}
+              {href ? <a className="profile" href={href} target="_blank" rel="noreferrer">{person.is_test_record ? "Synthetic profile" : "LinkedIn profile"} <ArrowUpRight size={12} /></a> : <span className="tag url-tag">{person.profile_url ? "profile link unavailable" : "profile link missing"}</span>}
+               <dl className="profile-facts compact">{[["Role", person.role], ["Org", person.organization], ["Location", person.location]].map(([label, value]) => <div key={label}><dt>{label}</dt><dd className={value ? "" : "muted"}>{value || (label === "Location" ? "Unknown" : "Not stated")}</dd></div>)}</dl></th>
+             <td role="cell" data-label="Ecosystem & sources"><div className="signal-list"><span className="tag persona-tag">{human(person.persona_label || "unclassified")}</span>{person.needs_review && <span className="tag">Needs review</span>}{person.analysis_method && <code className="tag">{person.analysis_method}</code>}{person.weak_identity && <span className="tag">Weak identity</span>}
+               {person.evidence_level && <span className="tag">{evidenceLabels[person.evidence_level]}</span>}
               {person.signals?.school_ecosystem_signals?.map((signal, signalIndex) => <span className="tag" key={`${signal}-${signalIndex}`}>{signal}</span>)}</div>
                <div className="trace-list">{person.posts.map(post => <button className="post-id" type="button" key={post.id} aria-haspopup="dialog" aria-label={`Inspect ${labels.get(post.id) ?? "source post"} evidence for ${person.display_name}`} onClick={event => onPerson(person, event.currentTarget, post.id)}>{labels.get(post.id) ?? "Post"}</button>)}{person.posts.length > 1 && <span className="tag overlap-tag">Multi-post</span>}</div></td>
             <td role="cell" className="explanation" data-label="Match explanation">{person.explanation || "Explanation unavailable."}</td>
           </motion.tr>;
         })}</tbody></table></div> : loading ? <div className="rank-skeleton" role="status"><span className="sr-only">Loading ranked profiles…</span>{[1, 2, 3].map(row => <div key={row} aria-hidden="true"><span className="skeleton" /><span className="skeleton" /><span className="skeleton" /></div>)}</div> : <div className="empty"><Users size={22} />
-          <p>{people.length ? "No profiles match these filters." : loaded ? "No commenters were ranked in this run." : "Rankings appear when a run completes."}</p></div>}
+          <p>{noMatch ? "No ranked results were generated." : people.length ? "No profiles match these filters." : loaded ? "No commenters were ranked in this run." : "Rankings appear when a run completes."}</p></div>}
       {lastPage > 0 && <nav className="pager" aria-label="Ranked results pages"><span role="status">{firstRow + 1}–{firstRow + rows.length} of {visible.length}</span>
         <button className="icon-button" type="button" aria-label="Previous page" disabled={page === 0} onClick={() => setPageIndex(page - 1)}><ChevronLeft size={17} /></button>
         <button className="icon-button" type="button" aria-label="Next page" disabled={page === lastPage} onClick={() => setPageIndex(page + 1)}><ChevronRight size={17} /></button></nav>}

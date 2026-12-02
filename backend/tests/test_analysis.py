@@ -10,6 +10,7 @@ from app.db.models import Commenter, LlmCacheEntry, Run
 from app.llm import client as llm_client
 from app.llm.client import LlmClient, LlmClientError
 from app.llm.prompts import ANCHORS, AnalysisInput, classification_prompt
+from app.llm.rules import classify_with_rules
 from app.pipeline.analysis import analyze_run
 from app.pipeline.orchestrator import run_pipeline
 from app.pipeline.ranking import rank_run
@@ -99,6 +100,28 @@ def model_run(db: Session) -> tuple[str, LlmClient, FakeModel]:
         ),
         fake,
     )
+
+
+def test_model_availability_enforces_service_url_policy(db: Session) -> None:
+    settings = Settings(
+        _env_file=None,
+        analysis_mode="auto",
+        llm_base_url="http://ai.example.invalid/v1",
+        llm_api_key="fixture",
+        llm_model="chat-fixture",
+        llm_fallback_base_url="http://localhost:8765/v1",
+        llm_fallback_api_key="fixture",
+        llm_fallback_model="fallback-fixture",
+        embedding_base_url="http://localhost.example.invalid/v1",
+        embedding_api_key="fixture",
+        embedding_model="embedding-fixture",
+    )
+    client = LlmClient(db, "fixture", settings=settings)
+
+    assert client.chat_configured and not client.embeddings_configured
+    settings.llm_fallback_base_url = "http://fallback.example.invalid/v1"
+    settings.embedding_base_url = "http://127.0.0.1:8765/v1"
+    assert not client.chat_configured and client.embeddings_configured
 
 
 def test_analysis_batched_grounded_and_cached(
@@ -433,9 +456,9 @@ def test_network_retry_backoff_and_call_cap(
     client.transport = httpx.MockTransport(unreliable)
     client.wait = waits.append
     client.max_calls = 2
-    with pytest.raises(LlmClientError, match="budget exhausted"):
-        analyze_run(db, run_id, client)
+    assert analyze_run(db, run_id, client) == 50
     assert waits == [2.0] and client.call_count == 2
+    assert db.get(Run, run_id).config_json["analysis_method"] == "rules+local"
 
 
 @pytest.mark.parametrize("language", ["", "json"])
@@ -597,9 +620,11 @@ def test_exhausted_chat_retries_still_rank_and_warn(
     assert client.chat_unavailable
     people = rank_run(db, run_id, client=client)
     assert len(people) == 50 and all(
-        p.needs_review and p.persona_label == "unclassified" for p in people
+        p.needs_review and p.analysis_method == "rules+embedding" for p in people
     )
-    assert db.get(Run, run_id).config_json["analysis_quality"] == "degraded"
+    assert any(p.persona_label == "consultant_advisor" for p in people)
+    assert db.get(Run, run_id).config_json["analysis_quality"] == "reduced"
+    assert db.get(Run, run_id).config_json["analysis_method"] == "rules+embedding"
     assert any("50 commenter(s)" in warning for warning in db.get(Run, run_id).warnings_json)
 
 
@@ -613,7 +638,7 @@ def test_semantic_only_advisor_outranks_keyword_stuffing(
     advisor, vendor = people["Test Persona 009"], people["Test Persona 013"]
     assert "school" not in advisor.headline.casefold() and "school school" in vendor.headline
     assert advisor.llm_persona_score == vendor.llm_persona_score == 0
-    assert advisor.engagement_depth == vendor.engagement_depth
+    assert advisor.persona_fit > vendor.persona_fit
     assert advisor.multi_school_reach == vendor.multi_school_reach == 0
     assert advisor.total_score > vendor.total_score and advisor.rank < vendor.rank
     assert advisor.best_anchor == "consultant_advisor"
@@ -621,6 +646,36 @@ def test_semantic_only_advisor_outranks_keyword_stuffing(
 
     assert analyze_run(db, run_id, client) == 0 and client.call_count == 12
     assert db.get(Run, run_id).stage == 4 and advisor.rank is None
+
+
+def test_labeled_dataset_ranks_offline_with_configured_models_disabled(
+    db: Session, model_run: tuple[str, LlmClient, FakeModel]
+) -> None:
+    run_id, client, fake = model_run
+    client.settings = client.settings.model_copy(
+        update={"analysis_mode": "local_only", "explain_with_llm": True}
+    )
+    assert analyze_run(db, run_id, client) == 0
+    people = {row.display_name: row for row in rank_run(db, run_id, client=client)}
+    advisor, vendor = people["Test Persona 009"], people["Test Persona 013"]
+    assert advisor.persona_label == "consultant_advisor" and vendor.persona_label == "other"
+    assert advisor.rank < vendor.rank
+    assert client.call_count == fake.embedding_batches == 0 and not fake.batch_sizes
+
+
+@pytest.mark.parametrize(
+    ("headline", "comment"),
+    [
+        ("School network director applicant", "I am a school network director applicant."),
+        ("Former principal engineer at an industrial company", "Retired software engineer."),
+        ("Furniture vendor", "My neighbor is a school network director."),
+        ("Warehouse operator", "I run a school supply warehouse."),
+    ],
+)
+def test_local_rules_require_evidence_of_held_roles(headline: str, comment: str) -> None:
+    analysis = classify_with_rules(AnalysisInput(headline, (comment,), ("K12 school leaders",)))
+    assert analysis.persona_label == "other" and analysis.multi_school_level == 0
+    assert analysis.role is None and not analysis.evidence
 
 
 @pytest.mark.parametrize("fail_with_timeout", [False, True])
@@ -668,6 +723,58 @@ def test_chat_circuit_switches_to_configured_fallback_and_caches(
     assert analyze_run(db, run_id, fresh) == 0 and fresh.call_count == 0
 
 
+@pytest.mark.parametrize("embedding_failure", ["missing", "malformed", "unauthorized"])
+def test_chat_remains_active_when_embeddings_are_unavailable(
+    db: Session, model_run: tuple[str, LlmClient, FakeModel], embedding_failure: str
+) -> None:
+    run_id, client, fake = model_run
+    if embedding_failure == "missing":
+        client.settings = client.settings.model_copy(update={"embedding_model": ""})
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        if not request.url.path.endswith("/embeddings"):
+            return fake(request)
+        assert embedding_failure != "missing"
+        if embedding_failure == "malformed":
+            return httpx.Response(200, json={"unexpected": []})
+        return httpx.Response(401)
+
+    client.transport = httpx.MockTransport(transport)
+    assert analyze_run(db, run_id, client) == 0
+    people = rank_run(db, run_id, client=client)
+    assert {person.analysis_method for person in people} == {"llm+local"}
+    assert all(person.embedding_similarity is None for person in people)
+    assert any(person.signals_json.get("contrastive_similarity", 0) > 0 for person in people)
+    run = db.get(Run, run_id)
+    assert run.config_json["analysis_quality"] == "reduced"
+    assert run.config_json["analysis_method"] == "llm+local"
+
+
+def test_embedding_timeouts_leave_time_for_chat(
+    db: Session, model_run: tuple[str, LlmClient, FakeModel]
+) -> None:
+    run_id, client, fake = model_run
+    elapsed = 0.0
+
+    def wait(seconds: float) -> None:
+        nonlocal elapsed
+        elapsed += seconds
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/embeddings"):
+            wait(request.extensions["timeout"]["read"])
+            raise httpx.ReadTimeout("Fixture embedding timeout", request=request)
+        return fake(request)
+
+    client.clock = lambda: elapsed
+    client.wait = wait
+    client.deadline = 110
+    client.transport = httpx.MockTransport(transport)
+    assert analyze_run(db, run_id, client) == 0
+    assert elapsed == 80 and client.deadline == 110 and fake.batch_sizes == [5] * 10
+    assert db.get(Run, run_id).config_json["analysis_method"] == "llm+local"
+
+
 @pytest.mark.parametrize("invalid", ["count", "dimensions", None])
 def test_embeddings_with_no_indices_use_position_and_validate_shape(
     model_run: tuple[str, LlmClient, FakeModel], invalid: str | None
@@ -701,12 +808,20 @@ def test_interrupted_chat_keeps_completed_people_and_retries_only_missing(
     client.transport = httpx.MockTransport(fail_after_first_batch)
     client.wait = lambda _: None
     assert analyze_run(db, run_id, client) == 45
-    assert db.get(Run, run_id).config_json["analysis_quality"] == "partial"
+    run = db.get(Run, run_id)
+    assert run.config_json["analysis_quality"] == "reduced"
+    assert run.config_json["analysis_method"] == "mixed"
+    assert run.config_json["analysis_methods"] == ["llm+embedding", "rules+embedding"]
+    assert any(
+        "llm+embedding (5), rules+embedding (45)" in warning for warning in run.warnings_json
+    )
     assert len(fake.batch_sizes) == 1
     recovered = LlmClient(db, run_id, settings=client.settings, transport=httpx.MockTransport(fake))
     assert analyze_run(db, run_id, recovered) == 0
     assert recovered.call_count == 9
-    assert db.get(Run, run_id).config_json["analysis_quality"] == "full"
+    assert run.config_json["analysis_quality"] == "full"
+    assert run.config_json["analysis_method"] == "llm+embedding"
+    assert not any("quality reduced" in warning for warning in run.warnings_json)
 
 
 def test_resume_retries_only_review_rows_even_with_a_cached_invalid_answer(db: Session) -> None:
@@ -787,3 +902,23 @@ def test_resume_retries_only_review_rows_even_with_a_cached_invalid_answer(db: S
     )
     assert classified.uncertainty_notes == "Stored classification should survive resume."
     assert run_pipeline(db, run_id=run_id, resume=True, client_factory=client).model_calls == 0
+
+
+@pytest.mark.parametrize("retry_legacy_row", [False, True])
+def test_resume_keeps_unknown_legacy_methods_distinct_from_mixed_runs(
+    db: Session, model_run: tuple[str, LlmClient, FakeModel], retry_legacy_row: bool
+) -> None:
+    run_id, client, _ = model_run
+    assert analyze_run(db, run_id, client) == 0
+    people = rank_run(db, run_id, client=client)
+    for person in people:
+        person.analysis_method = None
+    people[0].needs_review = retry_legacy_row
+    run = db.get(Run, run_id)
+    run.config_json = {"analysis_quality": "partial" if retry_legacy_row else "full"}
+    db.commit()
+
+    assert analyze_run(db, run_id, client, resume=True) == 0
+    assert run.config_json["analysis_quality"] == "full"
+    assert run.config_json["analysis_method"] is None
+    assert run.config_json["analysis_methods"] == (["llm+embedding"] if retry_legacy_row else [])

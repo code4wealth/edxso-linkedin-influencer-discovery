@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import LABELED_TEST_DATASET, Commenter, Post, PostCommentLink, Run, utc_now
 from app.db.session import create_database_engine
+from app.schemas.results import post_view
 
 
 def seed_run(db: Session) -> tuple[Run, Post, Commenter]:
@@ -84,7 +85,10 @@ def test_ingestion_migration_preserves_existing_links(
             """)
         command.upgrade(migration_config, "head")
         with Session(engine) as session:
-            assert session.get(Post, "p").phrase_match == "variant"
+            post = session.get(Post, "p")
+            assert post.phrase_match == "variant"
+            assert post.comments_retrieved == 1
+            assert post_view(post)["comment_completeness"] == "completeness unverified"
             assert session.get(Run, "r").stage_statuses == {}
             assert session.get(PostCommentLink, "l").commenter_id == "c"
         command.downgrade(migration_config, "0001_initial_schema")

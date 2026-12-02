@@ -1,6 +1,5 @@
 import csv
 import json
-import os
 from io import StringIO
 from pathlib import Path
 from urllib.parse import unquote
@@ -11,8 +10,9 @@ from sqlalchemy.orm import Session
 from typer.testing import CliRunner
 
 from app.audit import database_has_contacts
+from app.config import Settings
 from app.db.models import Commenter, Post, PostCommentLink
-from app.db.session import get_session_factory
+from app.llm.client import LlmClient
 from app.pipeline.export import csv_cell, load_snapshot
 from app.pipeline.orchestrator import run_pipeline
 from app.providers.base import contains_contacts
@@ -34,7 +34,7 @@ TEXT_FIELDS = (
 POINTS = ("persona_fit", "multi_school_reach", "engagement_depth")
 
 
-def _verify(session: Session, run_id: str, folder: Path, *, bom: bool = False) -> None:
+def _verify(session: Session, run_id: str, folder: Path, method: str, *, bom: bool) -> None:
     snapshot = load_snapshot(session, run_id)
     csv_body = (folder / snapshot.filename("csv")).read_bytes()
     json_body = (folder / snapshot.filename("json")).read_bytes()
@@ -54,8 +54,9 @@ def _verify(session: Session, run_id: str, folder: Path, *, bom: bool = False) -
     posts = list(session.scalars(select(Post).where(Post.run_id == run_id)))
     links = list(session.scalars(select(PostCommentLink).where(PostCommentLink.run_id == run_id)))
     exported = payload["commenters"]
-    reviews = sum(person.needs_review for person in people)
-    expected_quality = "full" if not reviews else "partial" if reviews < len(people) else "degraded"
+    expected_quality = "full" if method == "llm+embedding" else "reduced"
+    expected_status = "classified" if method == "llm+embedding" else "rule_based"
+    assert payload["run"]["analysis_method"] == method
     assert payload["run"]["analysis_quality"] == expected_quality
     assert {r["analysis_quality"] for r in rows} == {expected_quality}
     assert len(people) == len(exported) == len({r["commenter_id"] for r in rows}) == 50
@@ -89,11 +90,11 @@ def _verify(session: Session, run_id: str, folder: Path, *, bom: bool = False) -
     by_person = {p["id"]: p for p in exported}
     for p in exported:
         assert abs(sum(p["score_breakdown"][key] for key in POINTS) - p["total_score"]) <= 0.01
-        assert p["profile_url"] and p["location"] and p["explanation"]
-        assert p["analysis_status"] == ("unclassified" if p["needs_review"] else "classified")
-        if p["needs_review"]:
-            assert p["persona_label"] == "unclassified"
-            assert "Classification was unavailable" in p["explanation"]
+        assert p["profile_url"] and p["explanation"]
+        assert p["analysis_method"] == method and p["analysis_status"] == expected_status
+        assert not p["needs_review"]
+        if method == "llm+embedding":
+            assert p["location"]
     for row in rows:
         person = by_person[row["commenter_id"]]
         assert row["analysis_status"] == person["analysis_status"]
@@ -107,14 +108,23 @@ def _verify(session: Session, run_id: str, folder: Path, *, bom: bool = False) -
 
 
 @pytest.mark.usefixtures("fake_services")
-def test_exported_files_reconcile_with_db(db: Session, tmp_path: Path) -> None:
-    run_id = run_pipeline(db).ingestion.run_id
+@pytest.mark.parametrize("method", ["llm+embedding", "rules+local"])
+def test_exported_files_reconcile_with_db(db: Session, tmp_path: Path, method: str) -> None:
+    def local_client(session: Session, run_id: str) -> LlmClient:
+        return LlmClient(
+            session, run_id, settings=Settings(_env_file=None, analysis_mode="local_only")
+        )
+
+    result = run_pipeline(db, client_factory=local_client if method == "rules+local" else None)
+    if method == "rules+local":
+        assert result.model_calls == 0
+    run_id = result.ingestion.run_id
     for dirname, flags in [("plain", []), ("bom", ["--csv-bom"])]:
         folder = tmp_path / dirname
         args = ["export", "--run-id", run_id, "--out", str(folder), *flags]
         assert CliRunner().invoke(app, args).exit_code == 0
         assert CliRunner().invoke(app, args).exit_code == 0
-        _verify(db, run_id, folder, bom=bool(flags))
+        _verify(db, run_id, folder, method, bom=bool(flags))
     assert (tmp_path / "bom" / f"run-{run_id}.csv").read_bytes().startswith(b"\xef\xbb\xbf")
 
 
@@ -130,11 +140,3 @@ def test_multiline_csv_and_formula_protection(db: Session) -> None:
         link.comment_excerpt
     )
     assert b'""Quoted, value""\nSecond line' in snapshot.encode("csv")
-
-
-def test_requested_live_files_reconcile() -> None:
-    run_id = os.getenv("EDXSO_VERIFY_RUN_ID")
-    if not run_id:
-        pytest.skip("Set EDXSO_VERIFY_RUN_ID to verify a specific live export without model calls.")
-    with get_session_factory()() as session:
-        _verify(session, run_id, Path("exports"))

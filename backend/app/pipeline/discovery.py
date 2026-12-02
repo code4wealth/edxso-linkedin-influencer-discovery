@@ -5,8 +5,9 @@ from sqlalchemy.orm import Session
 
 from app.db.models import Post
 from app.pipeline.dedupe import normalize_url
-from app.providers.base import DataProvider, ProviderDataError, sanitize_comment_fields
-from app.schemas.provider import PostRecord, ProviderResult
+from app.privacy import sanitize_text
+from app.providers.base import DataProvider, ProviderDataError
+from app.schemas.provider import POST_SNIPPET_LIMIT, PostRecord, ProviderResult
 
 POST_LIMIT = 5
 
@@ -29,7 +30,7 @@ def discover_posts(
     candidates, result = provider.discover_posts(phrase, limit=limit)
     selected: dict[str, PostRecord] = {}
     for record in sorted(candidates, key=_posted_at_key, reverse=True):
-        if record.phrase_match == "none":
+        if provider.name == "test" and record.phrase_match == "none":
             continue
         try:
             url = normalize_url(record.url)
@@ -49,12 +50,15 @@ def persist_posts(session: Session, run_id: str, records: dict[str, PostRecord])
         if row is None:
             row = Post(run_id=run_id, url=url)
             session.add(row)
-        row.author_name = record.author_name
-        headline, _ = sanitize_comment_fields({"headline": record.author_headline})
-        value = headline["headline"]
-        row.author_headline = (value[:300].rstrip() or None) if isinstance(value, str) else None
+        name, _ = sanitize_text(record.author_name)
+        if not name:
+            raise ProviderDataError("A post author name is required after contact redaction.")
+        headline, _ = sanitize_text(record.author_headline or "")
+        snippet, _ = sanitize_text(record.snippet, compact=False)
+        row.author_name = name
+        row.author_headline = headline[:POST_SNIPPET_LIMIT].rstrip() or None
         row.posted_at = utc_timestamp(record.posted_at)
-        row.snippet = record.snippet
+        row.snippet = snippet[:POST_SNIPPET_LIMIT]
         row.provider_ref = record.provider_ref
         row.phrase_match = record.phrase_match
         row.comment_count_reported = record.expected_comment_count

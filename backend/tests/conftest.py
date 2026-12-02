@@ -3,13 +3,29 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import NoReturn
 
+import httpx
 import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy.orm import Session
 
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.db.session import create_database_engine
+
+# Tests supply their own settings and must never read the workspace's dotenv file.
+Settings.model_config["env_file"] = None
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+@pytest.fixture
+def api_client() -> httpx.AsyncClient:
+    from app.main import app
+
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver")
 
 
 @pytest.fixture
@@ -39,7 +55,6 @@ def migration_config() -> Config:
 
 @pytest.fixture
 def fake_services(db: Session, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    import httpx
     from test_analysis import FakeModel
 
     from app.config import PROJECT_ROOT, Settings

@@ -4,7 +4,7 @@ import { useId, useState } from "react";
 import Image from "next/image";
 import { motion } from "framer-motion";
 import { Fingerprint, GitBranch, ShieldCheck, Sparkles } from "lucide-react";
-import type { SourceLabel } from "./api-client";
+import { sourceLabels, type Source } from "./api-client";
 import { useReducedMotion } from "./discovery";
 
 export function HeroArtwork() {
@@ -97,7 +97,7 @@ export function HeroArtwork() {
   </svg>;
 }
 
-export function HeroBannerHeader({ source }: { source: SourceLabel }) {
+export function HeroBannerHeader({ source }: { source: Source }) {
   const [failed, setFailed] = useState(false);
   const reduced = useReducedMotion();
   return <motion.section className="editorial-hero" data-enter aria-labelledby="hero-title"
@@ -105,9 +105,9 @@ export function HeroBannerHeader({ source }: { source: SourceLabel }) {
     {failed ? <HeroArtwork /> : <Image className="editorial-art" src="/hero-edxso-banner.png" alt="" width={2160} height={675} unoptimized preload onError={() => setFailed(true)} />}
     <div className="editorial-content">
       <div className="editorial-labels"><span className="editorial-eyebrow"><Sparkles size={12} /> EDXSO AI <span aria-hidden="true">•</span> K–12 ECOSYSTEM INTELLIGENCE</span>
-      {source !== "COMPLIANT_API" && <span className="editorial-source">{source === "LABELED_TEST_DATASET" ? "Synthetic test mode" : "Supplied snapshot"}</span>}</div>
-      <h1 id="hero-title">Discover K–12 School Decision-Makers From Live LinkedIn Conversations</h1>
-      <p>Phrase-driven post discovery, cross-post commenter deduplication, and AI persona ranking with full traceability.</p>
+      <span className="editorial-source">{sourceLabels[source]}</span></div>
+      <h1 id="hero-title">Find K–12 school decision-makers</h1>
+      <p>Search posts by phrase, rank commenters for K–12 outreach, and trace each result back to the source comments.</p>
       <ul className="editorial-pills">
         <li><ShieldCheck size={13} /> Zero-Scraping Compliant</li>
         <li><GitBranch size={13} /> 6-Stage AI Pipeline</li>

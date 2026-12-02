@@ -11,14 +11,37 @@ from sqlalchemy.orm import Session
 
 from app.audit import database_has_contacts
 from app.db.models import Commenter, Post, PostCommentLink, Run
+from app.pipeline.runner import NO_MATCH_MESSAGE
 from app.schemas.results import commenter_view, iso_utc, post_view, run_view
 
 type ExportFormat = Literal["csv", "json"]
 
 _SCORES = ("persona_fit", "multi_school_reach", "engagement_depth", "total_score")
-_METADATA = ("run_id", "phrase", "data_source", "generated_at", "analysis_quality")
+_METADATA = (
+    "run_id",
+    "phrase",
+    "data_source",
+    "data_source_label",
+    "generated_at",
+    "analysis_quality",
+)
+_CSV_POST_FIELDS = {
+    "post_url": "url",
+    "post_author": "author_name",
+    "post_date": "posted_at",
+    "post_snippet": "snippet",
+    "phrase_match": "phrase_match",
+    "comments_retrieved": "comments_retrieved",
+    "comment_count_reported": "comment_count_reported",
+    "expected_comment_count": "expected_comment_count",
+    "comment_completeness": "comment_completeness",
+}
 _CSV_FIELDS = (
     *_METADATA,
+    "row_type",
+    "run_analysis_method",
+    "run_analysis_methods",
+    "run_warnings",
     "link_id",
     "commenter_id",
     "post_id",
@@ -27,6 +50,7 @@ _CSV_FIELDS = (
     "name",
     "commenter_name",
     "profile_url",
+    "profile_link_missing",
     "headline",
     "role",
     "org",
@@ -34,6 +58,7 @@ _CSV_FIELDS = (
     "location",
     "persona",
     "persona_label",
+    "evidence_level",
     "school_ecosystem_signals",
     "multi_school_level",
     "all_post_urls",
@@ -41,15 +66,10 @@ _CSV_FIELDS = (
     "weak_identity",
     "needs_review",
     "analysis_status",
+    "analysis_method",
+    "provisional",
     "is_test_record",
-    "post_url",
-    "post_author",
-    "post_date",
-    "post_snippet",
-    "phrase_match",
-    "comments_retrieved",
-    "comment_count_reported",
-    "expected_comment_count",
+    *_CSV_POST_FIELDS,
     "comment_excerpt",
     "commented_at",
 )
@@ -89,21 +109,31 @@ class ExportSnapshot:
         stream = StringIO(newline="")
         writer = csv.DictWriter(stream, fieldnames=_CSV_FIELDS)
         writer.writeheader()
-        meta = {key: self.run[key] for key in _METADATA}
+        meta = {
+            **{key: self.run[key] for key in _METADATA},
+            "run_analysis_method": self.run["analysis_method"],
+            "run_analysis_methods": json.dumps(self.run["analysis_methods"]),
+            "run_warnings": json.dumps(self.run["warnings"], ensure_ascii=False),
+        }
         urls: dict[str, dict[object, None]] = defaultdict(dict)
+        linked_posts = set()
         for link in self.links:
-            urls[str(link["commenter_id"])][self.posts[str(link["post_id"])]["url"]] = None
+            post_id = str(link["post_id"])
+            linked_posts.add(post_id)
+            urls[str(link["commenter_id"])][self.posts[post_id]["url"]] = None
         for link in self.links:
             person = self.people[str(link["commenter_id"])]
             post = self.posts[str(link["post_id"])]
             values = {
                 **meta,
                 **link,
+                "row_type": "comment_link",
                 **{key: person[key] for key in _SCORES},
                 "rank": person["rank"],
                 "name": person["display_name"],
                 "commenter_name": person["display_name"],
                 "profile_url": person["profile_url"],
+                "profile_link_missing": person["profile_link_missing"],
                 "headline": person["headline"],
                 "role": person["role"],
                 "org": person["organization"],
@@ -122,15 +152,21 @@ class ExportSnapshot:
                 "weak_identity": person["weak_identity"],
                 "needs_review": person["needs_review"],
                 "analysis_status": person["analysis_status"],
+                "evidence_level": person["evidence_level"],
+                "analysis_method": person["analysis_method"],
+                "provisional": person["provisional"],
                 "is_test_record": person["is_test_record"],
-                "post_url": post["url"],
-                "post_author": post["author_name"],
-                "post_date": post["posted_at"],
-                "post_snippet": post["snippet"],
-                "phrase_match": post["phrase_match"],
-                "comments_retrieved": post["comments_retrieved"],
-                "comment_count_reported": post["comment_count_reported"],
-                "expected_comment_count": post["expected_comment_count"],
+                **{field: post[key] for field, key in _CSV_POST_FIELDS.items()},
+            }
+            writer.writerow({key: csv_cell(value) for key, value in values.items()})
+        for post_id, post in self.posts.items():
+            if post_id in linked_posts:
+                continue
+            values = {
+                **meta,
+                "post_id": post_id,
+                "row_type": "post",
+                **{field: post[key] for field, key in _CSV_POST_FIELDS.items()},
             }
             writer.writerow({key: csv_cell(value) for key, value in values.items()})
         return stream.getvalue()
@@ -149,6 +185,9 @@ class ExportSnapshot:
                     "display_name": person["display_name"],
                     "rank": person["rank"],
                     "profile_url": person["profile_url"],
+                    "profile_link_missing": person["profile_link_missing"],
+                    "analysis_method": person["analysis_method"],
+                    "evidence_level": person["evidence_level"],
                     "comments": comments,
                 }
             )
@@ -180,6 +219,9 @@ def load_snapshot(session: Session, run_id: str) -> ExportSnapshot:
     run = session.get(Run, run_id)
     if run is None:
         raise RunNotFound("Run not found.")
+    metadata = run_view(run)
+    if metadata["no_match_message"] == NO_MATCH_MESSAGE:
+        raise ExportError(NO_MATCH_MESSAGE)
     if run.status != "completed" or run.stage < 5:
         raise ExportError("Run must finish ranking before export.")
     if not re.fullmatch(r"[A-Za-z\d_-]+", run.id, flags=re.ASCII):
@@ -226,7 +268,7 @@ def load_snapshot(session: Session, run_id: str) -> ExportSnapshot:
         raise ExportError("Export blocked: ranks are not contiguous.")
     links.sort(key=lambda link: (int(people[link.commenter_id]["rank"]), post_order[link.post_id]))
     return ExportSnapshot(
-        {**run_view(run), "generated_at": iso_utc(run.finished_at or run.created_at)},
+        {**metadata, "generated_at": iso_utc(run.finished_at or run.created_at)},
         posts,
         people,
         [

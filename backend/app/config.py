@@ -24,12 +24,13 @@ class Settings(BaseSettings):
     supplied_file_path: Path | None = None
     frontend_origin: str = "http://localhost:3000"
     comment_excerpt_max_chars: int = Field(default=280, ge=1, le=280)
-    data_provider_name: str = "licensed provider"
     data_provider_base_url: str = ""
     data_provider_api_key: SecretStr = SecretStr("")
     data_provider_search_path: str = "/posts/search"
     data_provider_comments_path: str = "/comments"
+    data_provider_max_pages: int = Field(default=10, ge=1, le=50)
     data_provider_field_mapping: dict[str, dict[str, str]] = Field(default_factory=dict)
+    analysis_mode: Literal["auto", "local_only"] = "auto"
     llm_base_url: str = ""
     llm_api_key: SecretStr = SecretStr("")
     llm_model: str = ""

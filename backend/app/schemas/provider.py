@@ -11,10 +11,18 @@ from pydantic import (
     field_validator,
 )
 
-type PhraseMatch = Literal["exact", "variant", "none"]
+from app.privacy import sanitize_text
+
+type PhraseMatch = Literal["exact", "variant", "tokens_all", "tokens_partial", "none"]
 type DataSource = Literal["API", "SUPPLIED", "LABELED_TEST_DATASET"]
+type SuppliedInput = Literal["configured_file", "explicit_file", "payload"]
 type NonEmptyText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
+DATA_SOURCE_LABELS = {
+    "LABELED_TEST_DATASET": "Labeled test dataset (synthetic, not real LinkedIn data)",
+    "SUPPLIED": "User-supplied export",
+    "API": "Licensed provider data",
+}
 POST_SNIPPET_LIMIT = 300
 COMMENT_TEXT_LIMIT = 280
 
@@ -32,10 +40,22 @@ class PostRecord(BaseModel):
     phrase_match: PhraseMatch = "exact"
     data_source: DataSource | None = None
 
+    @field_validator("author_name", mode="before")
+    @classmethod
+    def clean_author_name(cls, value: object) -> object:
+        return sanitize_text(value)[0] if isinstance(value, str) else value
+
     @field_validator("snippet")
     @classmethod
-    def truncate_snippet(cls, value: str) -> str:
-        return value[:POST_SNIPPET_LIMIT]
+    def clean_snippet(cls, value: str) -> str:
+        text, _ = sanitize_text(value, compact=False)
+        return text[:POST_SNIPPET_LIMIT]
+
+    @field_validator("author_headline")
+    @classmethod
+    def clean_author_headline(cls, value: str | None) -> str | None:
+        text, _ = sanitize_text(value or "")
+        return text[:POST_SNIPPET_LIMIT].rstrip() or None
 
 
 class CommentRecord(BaseModel):
@@ -57,8 +77,9 @@ class CommentRecord(BaseModel):
 
     @field_validator("comment_text")
     @classmethod
-    def truncate_comment(cls, value: str) -> str:
-        return value[:COMMENT_TEXT_LIMIT]
+    def clean_comment(cls, value: str) -> str:
+        text, _ = sanitize_text(value)
+        return text[:COMMENT_TEXT_LIMIT].rstrip()
 
     @computed_field
     @property
@@ -72,3 +93,5 @@ class ProviderResult(BaseModel):
 
     data_source: DataSource
     warnings: list[str] = Field(default_factory=list)
+    comment_counts_reported: dict[str, NonNegativeInt] = Field(default_factory=dict)
+    comment_retrieval_unverified: set[str] = Field(default_factory=set)

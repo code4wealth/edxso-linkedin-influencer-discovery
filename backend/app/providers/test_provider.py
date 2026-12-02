@@ -107,19 +107,30 @@ class TestProvider(DataProvider):
             raise ValueError("Post limit must be at least 1.")
         dataset, _ = self._snapshot
         result = ProviderResult(data_source=dataset.data_source)
-        posts = sorted(dataset.posts, key=posted_at_key, reverse=True)[:limit]
+        phrase = phrase.strip()
+        labeled = [
+            post.model_copy(
+                update={
+                    "phrase_match": match_phrase(phrase, post.snippet),
+                    "data_source": dataset.data_source,
+                }
+            )
+            for post in dataset.posts
+        ]
+        posts = sorted(
+            (post for post in labeled if post.phrase_match != "none"),
+            key=posted_at_key,
+            reverse=True,
+        )[:limit]
         if len(posts) < limit:
             result.warnings.append(f"Requested {limit} posts; only {len(posts)} are available.")
 
-        matches: list[PostRecord] = []
         for post in posts:
-            match = match_phrase(phrase.strip(), post.snippet)
-            if match != "exact":
-                result.warnings.append(f"{post.url}: phrase_match={match} (no exact match).")
-            matches.append(
-                post.model_copy(update={"phrase_match": match, "data_source": dataset.data_source})
-            )
-        return matches, result
+            if post.phrase_match != "exact":
+                result.warnings.append(
+                    f"{post.url}: phrase_match={post.phrase_match} (no exact match)."
+                )
+        return posts, result
 
     def fetch_comments(
         self, posts: Sequence[PostRecord]

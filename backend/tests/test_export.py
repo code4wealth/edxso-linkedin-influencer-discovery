@@ -3,15 +3,14 @@ import json
 from io import StringIO
 from pathlib import Path
 
+import httpx
 import pytest
-from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from typer.testing import CliRunner
 
 from app.config import PROJECT_ROOT
 from app.db.models import Commenter, Post, PostCommentLink
-from app.main import app
 from app.pipeline.export import ExportError, csv_cell, load_snapshot
 from app.pipeline.orchestrator import create_run, run_pipeline
 from app.providers.base import contains_contacts
@@ -22,7 +21,10 @@ pytestmark = pytest.mark.usefixtures("fake_services")
 DATASET = PROJECT_ROOT / "backend/data/test_dataset/dataset.json"
 
 
-def test_exports_preserve_snapshot_and_traceability(db: Session, tmp_path: Path) -> None:
+@pytest.mark.anyio
+async def test_exports_preserve_snapshot_and_traceability(
+    db: Session, tmp_path: Path, api_client: httpx.AsyncClient
+) -> None:
     run = run_pipeline(db, provider=TestProvider(DATASET), posts_per_run=5).ingestion
     snapshot = load_snapshot(db, run.run_id)
     csv_text, json_text = snapshot.render("csv"), snapshot.render("json")
@@ -112,19 +114,19 @@ def test_exports_preserve_snapshot_and_traceability(db: Session, tmp_path: Path)
         cli_app, ["export", "--run-id", run.run_id, "--format", "both", "--out", str(tmp_path)]
     )
     assert result.exit_code == 0, result.output
-    with TestClient(app) as client:
+    async with api_client as client:
         for kind, expected in (("csv", csv_text), ("json", json_text)):
             filename = snapshot.filename(kind)
-            response = client.get(f"/api/runs/{run.run_id}/export.{kind}")
+            response = await client.get(f"/api/runs/{run.run_id}/export.{kind}")
             assert (
                 response.status_code == 200 and filename in response.headers["Content-Disposition"]
             )
             assert (
                 response.content == (tmp_path / filename).read_bytes() == expected.encode("utf-8")
             )
-        assert client.get("/api/runs/missing/export.json").status_code == 404
+        assert (await client.get("/api/runs/missing/export.json")).status_code == 404
         pending = create_run(db, "K12 B2B Sales", "supplied", awaiting_data=True)
-        assert client.get(f"/api/runs/{pending}/export.csv").status_code == 409
+        assert (await client.get(f"/api/runs/{pending}/export.csv")).status_code == 409
 
 
 @pytest.mark.parametrize("prefix", ["=", "+", "-", "@", " \t="])

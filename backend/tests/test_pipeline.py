@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.audit import database_has_contacts
 from app.config import PROJECT_ROOT
 from app.db.models import LABELED_TEST_DATASET, Commenter, Post, PostCommentLink, Run
 from app.pipeline.dedupe import group_commenters, identity_for, normalize_url
@@ -32,6 +33,7 @@ def test_phrase_normalizes_whitespace() -> None:
     assert normalize_phrase(" \nK12\t B2B    Sales \t") == DEFAULT_PHRASE
     assert normalize_phrase(" x" + "x" * 119 + " ") == "x" * 120
     assert normalize_phrase("K12" + " " * 120 + "B2B Sales") == "K12 B2B Sales"
+    assert normalize_phrase(" 🌟 É９ ") == "🌟 É９"
 
 
 @pytest.mark.parametrize(
@@ -149,7 +151,11 @@ def test_discovery_dedupes_posts_and_extraction_keeps_each_comment(db: Session) 
 
     assert provider.requested == [newest, undated]
     assert result.counts == RunCounts(2, 3, 1, 3, 1, 1)
-    assert set(result.warnings) == {"Fixture warning", "Requested 5 posts; only 2 are available."}
+    assert set(result.warnings) == {
+        "Fixture warning",
+        "Requested 5 posts; only 2 are available.",
+        f"{undated.url}: completeness unverified; reported comment count unknown (0 retrieved).",
+    }
     commenter = db.scalars(select(Commenter)).one()
     assert (commenter.display_name, commenter.headline) == ("Test First Name", "Latest role")
     assert Counter(db.scalars(select(PostCommentLink.comment_excerpt))) == {
@@ -230,6 +236,41 @@ def test_pipeline_matches_independent_raw_fixture_counts(db: Session) -> None:
     assert [w for w in run.warnings_json if ": retrieved " in w] == [
         f"{incomplete[0].url}: retrieved 16 of 18 comments."
     ]
+
+
+def test_standalone_ingestion_redacts_before_storage(db: Session) -> None:
+    # A custom adapter can return records that bypass field validation.
+    post = PostRecord(url=POST_URL, author_name="Test Author", snippet=DEFAULT_PHRASE).model_copy(
+        update={
+            "author_name": "Test Author contact@example.invalid",
+            "author_headline": "Fixture Director (202) 555-0120",
+            "snippet": f"{DEFAULT_PHRASE} 555-0100 update@example.invalid",
+        }
+    )
+    comment = CommentRecord(
+        post_url=POST_URL, commenter_name="Test Commenter", comment_text=""
+    ).model_copy(
+        update={
+            "commenter_name": "Test Commenter contact@example.invalid",
+            "headline": "Fixture Advisor +91 99999 01010",
+            "comment_text": f"{'x' * 270} reply@example.invalid 555-0101 tail",
+        }
+    )
+
+    result = run_stages_1_to_3(db, provider=LocalProvider([post], [comment]))
+
+    assert not database_has_contacts(db, result.run_id)
+    stored = db.scalars(select(Post)).one()
+    person = db.scalars(select(Commenter)).one()
+    link = db.scalars(select(PostCommentLink)).one()
+    assert (stored.author_name, stored.author_headline, stored.snippet) == (
+        "Test Author",
+        "Fixture Director",
+        DEFAULT_PHRASE,
+    )
+    assert (person.display_name, person.headline) == ("Test Commenter", "Fixture Advisor")
+    assert link.comment_excerpt == "x" * 270 + " tail"
+    assert (link.post_id, link.commenter_id) == (stored.id, person.id)
 
 
 def _snapshot(db: Session) -> tuple[set[str], set[str], set[str]]:

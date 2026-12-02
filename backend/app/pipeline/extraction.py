@@ -9,6 +9,7 @@ from app.db.models import LABELED_TEST_DATASET, Commenter, Post, PostCommentLink
 from app.pipeline.dedupe import CommenterGroup, group_commenters, normalize_url
 from app.pipeline.discovery import utc_timestamp
 from app.providers.base import DataProvider, ProviderDataError, sanitize_comment_fields
+from app.providers.common import comment_count_warnings
 from app.schemas.provider import CommentRecord, PostRecord
 
 
@@ -111,17 +112,33 @@ def extract_comments(
             raise ProviderDataError("A comment references a post outside the requested run.")
         retrieved[url] += 1
         cleaned, count = sanitize_comment_fields(
-            {"headline": record.headline, "comment_text": record.comment_text}
+            {
+                "commenter_name": record.commenter_name,
+                "headline": record.headline,
+                "comment_text": record.comment_text,
+            }
         )
+        if not cleaned["commenter_name"]:
+            raise ProviderDataError("A commenter name is required after contact redaction.")
         redactions += count
         comments.append(record.model_copy(update={**cleaned, "post_url": url}))
 
     warnings = list(result.warnings)
     for url, post in posts.items():
-        count = post.comments_retrieved = retrieved[url]
-        expected = post.comment_count_reported
-        if expected is not None and count < expected:
-            warnings.append(f"{records[url].url}: retrieved {count} of {expected} comments.")
+        source_url = records[url].url
+        post.comments_retrieved = retrieved[url]
+        post.comment_count_reported = result.comment_counts_reported.get(
+            source_url, records[url].expected_comment_count
+        )
+        post.comment_retrieval_unverified = source_url in result.comment_retrieval_unverified
+        warnings.extend(
+            comment_count_warnings(
+                source_url,
+                post.comments_retrieved,
+                post.comment_count_reported,
+                post.comment_retrieval_unverified,
+            )
+        )
     if redactions:
         warnings.append(f"Additional contact redactions before storage: {redactions}.")
 

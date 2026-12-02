@@ -2,8 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, ChevronLeft, ChevronRight, Fingerprint, ShieldCheck, X } from "lucide-react";
-import { dateLabel, httpsUrl, relativeDate, type Person, type Post, type SourceLabel } from "./api-client";
-import { fitTier, human, initials } from "./discovery";
+import { dateLabel, httpsUrl, relativeDate, sourceLabels, type Person, type Post, type Source } from "./api-client";
+import { evidenceLabels, fitTier, human, initials, isProvisional } from "./discovery";
 
 const timeOrder = (value: string | null) => {
   const time = Date.parse(value ?? "");
@@ -13,7 +13,7 @@ const reachLabels: Record<number, string> = { 0: "Single school or no reach", 12
 const tiers = { high: "High fit", moderate: "Moderate fit", low: "Low fit", review: "Needs review" };
 
 export function InfluencerTraceabilityDrawer({ person, posts, source, postId, close, previous, next }: {
-  person: Person; posts: Post[]; source: SourceLabel; postId?: string; close: () => void; previous?: () => void; next?: () => void;
+  person: Person; posts: Post[]; source: Source; postId?: string; close: () => void; previous?: () => void; next?: () => void;
 }) {
   const [now] = useState(Date.now);
   const header = useRef<HTMLElement>(null);
@@ -38,30 +38,31 @@ export function InfluencerTraceabilityDrawer({ person, posts, source, postId, cl
     </div>
     <header className="trace-header" ref={header}>
       <div className="trace-profile"><span className="trace-avatar" aria-hidden="true">{initials(person.display_name)}</span><div><span className="trace-caption">Current role / ecosystem fit</span><h2 id="trace-title" aria-live="polite">{person.display_name}</h2><p>{person.role || human(person.persona_label || "Not stated")}</p></div>
-        {profile ? <a className="button primary profile-cta" href={profile} target="_blank" rel="noreferrer">{person.is_test_record ? "View synthetic profile" : "View LinkedIn profile"} <ArrowUpRight size={14} /></a> : <span className="tag profile-cta">Profile URL Not Supplied</span>}
+        {profile ? <a className="button primary profile-cta" href={profile} target="_blank" rel="noreferrer">{person.is_test_record ? "View synthetic profile" : "View LinkedIn profile"} <ArrowUpRight size={14} /></a> : <span className="tag profile-cta">{person.profile_url ? "profile link unavailable" : "profile link missing"}</span>}
       </div>
       {person.headline && <p className="trace-headline">{person.headline}</p>}
-      <p className="trace-source"><ShieldCheck size={13} /><code>DATA_SOURCE: {source}</code></p>
+      <p className="trace-source"><ShieldCheck size={13} /><code>DATA_SOURCE: {source}</code><span>{sourceLabels[source]}</span></p>
     </header>
 
-    <section className="trace-section" aria-labelledby="trace-overview"><h3 id="trace-overview">AI relevance overview</h3>
+    <section className="trace-section" aria-labelledby="trace-overview"><h3 id="trace-overview">Relevance overview</h3>
+      <p className="trace-note">Analysis method: <code>{person.analysis_method ?? "Not recorded"}</code>{isProvisional(person) && " · Provisional score"}{person.needs_review && " · Needs review"}</p>
       <dl className="trace-grid">
         <div><dt>Relevance score</dt><dd><strong>{Number(person.total_score.toFixed(2))}</strong><span> / 100</span></dd><span className={`trace-tier ${tier}`}><i />{tiers[tier]}</span></div>
-        <div><dt>Persona fit</dt><dd><strong>{person.needs_review ? "—" : `${Math.round(person.persona_fit * 2)}%`}</strong></dd><span>Of 50 possible persona points</span></div>
+        <div><dt>Persona fit</dt><dd><strong>{tier === "review" ? "—" : `${Math.round(person.persona_fit * 2)}%`}</strong></dd><span>Of 50 possible persona points</span></div>
         <div><dt>Posts engaged</dt><dd><strong>{timeline.length}</strong> <span>of {posts.length} posts</span></dd></div>
-        <div><dt>Ecosystem reach</dt><dd className="reach-value">{person.needs_review ? "Needs review" : reachLabels[person.multi_school_reach] ?? "Not stated"}</dd></div>
+        <div><dt>Ecosystem reach</dt><dd className="reach-value">{tier === "review" ? "Needs review" : reachLabels[person.multi_school_reach] ?? "Not stated"}</dd></div>
       </dl>
-      <details className="trace-breakdown"><summary>AI score breakdown</summary>
+      <details className="trace-breakdown"><summary>Score breakdown</summary>
         {([ ["Persona fit", person.persona_fit, 50], ["Multi-school reach", person.multi_school_reach, 30], ["Engagement depth", person.engagement_depth, 20] ] as const).map(([label, value, max]) => <div className="factor" key={label}><div><span>{label}</span><code>{value.toFixed(1)} / {max}</code></div><meter aria-label={label} min={0} max={max} value={value} /></div>)}
       </details>
     </section>
 
-    <section className="trace-section" aria-labelledby="trace-context"><h3 id="trace-context">AI context &amp; profile signals</h3>
+    <section className="trace-section" aria-labelledby="trace-context"><h3 id="trace-context">Profile signals</h3>
       <div className="trace-grid">
-        <div><h4>Organization &amp; location</h4><strong className="context-value">{person.organization || "Not stated"}</strong><p>{person.location || "Not stated"}</p></div>
-        <div><h4>Ecosystem indicators</h4><div className="signal-list"><span className="tag persona-tag">{human(person.persona_label || "Not stated")}</span>{[...new Set(person.signals?.school_ecosystem_signals ?? [])].map(value => <span key={value} className="tag">{value}</span>)}</div></div>
+        <div><h4>Organization &amp; location</h4><strong className="context-value">{person.organization || "Not stated"}</strong><p>{person.location || "Unknown"}</p></div>
+        <div><h4>Ecosystem indicators</h4><div className="signal-list"><span className="tag persona-tag">{human(person.persona_label || "Not stated")}</span>{person.evidence_level && <span className="tag">{evidenceLabels[person.evidence_level]}</span>}{[...new Set(person.signals?.school_ecosystem_signals ?? [])].map(value => <span key={value} className="tag">{value}</span>)}</div></div>
       </div>
-      <div className="trace-rationale"><Fingerprint size={16} /><div><strong>Why this profile matched</strong><p>{person.explanation || "Explanation unavailable."}</p></div></div>
+      <div className="trace-rationale"><Fingerprint size={16} /><div><strong>How this profile was scored</strong><p>{person.explanation || "Explanation unavailable."}</p></div></div>
     </section>
 
     <section className="trace-section" aria-labelledby="trace-timeline"><h3 id="trace-timeline">Post engagement &amp; comment timeline</h3><p className="trace-note">Stored source excerpts may be shortened or redacted.</p>

@@ -16,6 +16,7 @@ type PersonaLabel = Literal[
 type NonMatchReason = Literal[
     "unrelated_work", "general_participation", "school_adjacent", "keywords_without_role"
 ]
+type EvidenceLevel = Literal["supported", "partial", "insufficient_evidence", "clear_non_match"]
 
 
 class Evidence(BaseModel):

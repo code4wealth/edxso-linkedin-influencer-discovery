@@ -18,13 +18,17 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8,<10", "ruff>=0.11,<1"]
+dev = ["anyio>=4,<5", "coverage>=7.6,<8", "pytest>=8,<10", "ruff>=0.11,<1"]
 
 [tool.setuptools.packages.find]
 include = ["app", "app.*", "cli", "cli.*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.coverage.run]
+branch = true
+source = ["app", "cli"]
 
 [tool.ruff]
 target-version = "py312"

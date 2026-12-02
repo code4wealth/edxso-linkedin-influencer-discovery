@@ -92,6 +92,7 @@ _FINISH_REASONS = {"stop", "length", "content_filter", "tool_calls", "function_c
 _GROQ_GPT_OSS = {"openai/gpt-oss-20b", "openai/gpt-oss-120b"}
 _GROQ_COMPLETION_BUDGET = 4096
 _JSON_REPAIR_INSTRUCTION = "\nRepair: produce valid JSON only, with every required field and ID."
+_CHAT_SERVICES: tuple[ChatService, ...] = ("llm", "llm_fallback")
 _log = logging.getLogger(__name__)
 
 
@@ -198,20 +199,24 @@ class LlmClient:
         self._failures: dict[ChatService, int] = {}
 
     def _chat_services(self) -> tuple[ChatService, ...]:
-        settings = self.settings
-        fallback = (
-            settings.llm_fallback_base_url,
-            settings.llm_fallback_api_key.get_secret_value(),
-            settings.llm_fallback_model,
-        )
-        return ("llm", "llm_fallback") if any(v.strip() for v in fallback) else ("llm",)
+        return tuple(kind for kind in _CHAT_SERVICES if self._configured_service(kind) is not None)
+
+    @property
+    def chat_configured(self) -> bool:
+        return bool(self._chat_services())
+
+    @property
+    def embeddings_configured(self) -> bool:
+        return self._configured_service("embedding") is not None
 
     @property
     def chat_unavailable(self) -> bool:
         return all(service in self._open_circuits for service in self._chat_services())
 
-    def _service(self, kind: Service) -> tuple[httpx.URL, str, str]:
+    def _configured_service(self, kind: Service) -> tuple[httpx.URL, str, str] | None:
         settings = self.settings
+        if settings.analysis_mode == "local_only":
+            return None
         if kind == "llm":
             base = settings.llm_base_url
             key = settings.llm_api_key.get_secret_value()
@@ -227,19 +232,18 @@ class LlmClient:
             key = settings.embedding_api_key.get_secret_value()
             model = settings.embedding_model
             path = "embeddings"
-        prefix = kind.upper()
         if not (base.strip() and key.strip() and model.strip()):
-            raise LlmClientError(f"Set {prefix}_BASE_URL, {prefix}_API_KEY, and {prefix}_MODEL.")
+            return None
         try:
             return service_endpoint(service_url(base), path), key, model
         except ValueError:
-            raise LlmClientError(f"Invalid or prohibited {prefix}_BASE_URL.") from None
+            return None
 
-    def ensure_ready(self, *, include_embeddings: bool = True) -> None:
-        for service in self._chat_services():
-            self._service(service)
-        if include_embeddings:
-            self._service("embedding")
+    def _service(self, kind: Service) -> tuple[httpx.URL, str, str]:
+        service = self._configured_service(kind)
+        if service is None:
+            raise ModelUnavailable(f"{kind} service is unavailable.")
+        return service
 
     def _key(self, service: Service, namespace: str, *data: object) -> str:
         if service == "llm":
@@ -280,6 +284,8 @@ class LlmClient:
 
     def _send(self, service: Service, data: dict[str, object]) -> httpx.Response:
         global _last_chat_started
+        if self.settings.analysis_mode == "local_only":
+            raise ModelUnavailable("Model requests are disabled in local-only analysis.")
         with _REQUEST_LOCK:
             if self.max_calls is not None and self.call_count >= self.max_calls:
                 raise ModelUnavailable("Model request budget exhausted.")

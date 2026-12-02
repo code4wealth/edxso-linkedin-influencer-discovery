@@ -1,7 +1,7 @@
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -16,6 +16,7 @@ from app.providers.base import DataProvider, ProviderDataError
 from app.providers.registry import get_provider
 from app.providers.supplied_provider import SuppliedProvider
 from app.schemas.analysis import PersonaLabel
+from app.schemas.provider import DATA_SOURCE_LABELS
 from app.schemas.results import commenter_view, iso_utc, post_view, run_view
 
 router = APIRouter(prefix="/api")
@@ -31,11 +32,6 @@ class RunRequest(BaseModel):
     posts_per_run: int | None = Field(default=None, gt=0)
     supplied_data: dict[str, object] | None = None
     use_configured_supplied_file: bool = False
-
-    @field_validator("phrase")
-    @classmethod
-    def validate_phrase(cls, phrase: str) -> str:
-        return normalize_phrase(phrase)
 
 
 class PurgeRequest(BaseModel):
@@ -67,13 +63,25 @@ def providers() -> list[dict[str, object]]:
             configured = get_provider(mode).is_configured()
         except ProviderDataError:
             configured = False
-        result.append({"mode": mode, "configured": configured, "data_source": source})
+        result.append(
+            {
+                "mode": mode,
+                "configured": configured,
+                "data_source": source,
+                "data_source_label": DATA_SOURCE_LABELS[source],
+            }
+        )
     return result
 
 
 @router.post("/runs", status_code=202)
 @router.post("/discover", status_code=202)
 def start(request: RunRequest, db: Db, jobs: BackgroundTasks) -> dict[str, str]:
+    try:
+        phrase = normalize_phrase(request.phrase)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from None
+
     configured_file = request.use_configured_supplied_file
     if request.supplied_data is not None and request.mode != "supplied":
         raise HTTPException(422, "supplied_data requires supplied mode.")
@@ -86,7 +94,7 @@ def start(request: RunRequest, db: Db, jobs: BackgroundTasks) -> dict[str, str]:
     if not waiting:
         try:
             provider = (
-                SuppliedProvider({"phrase": request.phrase, **request.supplied_data})
+                SuppliedProvider({"phrase": phrase, **request.supplied_data})
                 if request.supplied_data is not None
                 else get_provider(request.mode)
             )
@@ -96,11 +104,11 @@ def start(request: RunRequest, db: Db, jobs: BackgroundTasks) -> dict[str, str]:
             raise HTTPException(400, "Provider is not configured for this mode.")
     run_id = create_run(
         db,
-        request.phrase,
+        phrase,
         request.mode,
         request.posts_per_run,
         awaiting_data=waiting,
-        use_configured_supplied_file=configured_file,
+        supplied_input="configured_file" if configured_file else "payload",
     )
     if provider is not None:
         jobs.add_task(_work, run_id, provider)

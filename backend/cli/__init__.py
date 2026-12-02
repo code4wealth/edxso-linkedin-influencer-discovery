@@ -13,12 +13,14 @@ from app.db.models import Commenter, Run
 from app.db.runs import list_runs as stored_runs
 from app.db.runs import purge_runs
 from app.db.session import get_session_factory
+from app.pipeline.analysis import METHOD_WARNING_PREFIX
 from app.pipeline.export import ExportError, ExportFormat, load_snapshot
 from app.pipeline.orchestrator import PipelineError, run_pipeline
 from app.pipeline.runner import DEFAULT_PHRASE, normalize_phrase
 from app.providers.base import ProviderDataError
 from app.providers.registry import get_provider
 from app.providers.supplied_provider import SuppliedProvider
+from app.schemas.provider import DATA_SOURCE_LABELS
 
 app = typer.Typer(
     help="EDXSO discovery tools", no_args_is_help=True, pretty_exceptions_show_locals=False
@@ -119,7 +121,13 @@ def run(
                 if not provider.is_configured():
                     raise fail("Provider is not configured; check .env or provide a supplied file.")
                 result = run_pipeline(
-                    session, phrase=phrase, provider=provider, posts_per_run=posts
+                    session,
+                    phrase=phrase,
+                    provider=provider,
+                    posts_per_run=posts,
+                    supplied_input="explicit_file"
+                    if supplied_file is not None
+                    else "configured_file",
                 )
             summary = result.ingestion
             row = session.get(Run, summary.run_id)
@@ -128,11 +136,22 @@ def run(
                     f"Warning: {result.needs_review} classification(s) need review.", err=True
                 )
             typer.echo(f"DATA_SOURCE: {row.data_source}  run_id={row.id}")
+            typer.echo(DATA_SOURCE_LABELS.get(row.data_source, "Source not recorded"))
             typer.echo(
                 f"Posts: {summary.counts.posts}  Commenters: {summary.counts.commenters}  "
                 f"Links: {summary.counts.links}  Review: {result.needs_review}  "
                 f"Model calls: {result.model_calls}"
             )
+            if summary.no_match_message:
+                typer.echo(summary.no_match_message)
+                if export_dir is not None:
+                    typer.echo("No ranked exports written.")
+                return
+            if method := row.config_json.get("analysis_method"):
+                typer.echo(f"Analysis method: {method}")
+            for warning in summary.warnings:
+                if warning.startswith(METHOD_WARNING_PREFIX):
+                    typer.echo(warning, err=True)
             typer.echo(
                 "Token counts: "
                 + " ".join(f"{key}={count}" for key, count in result.token_usage.items())
@@ -174,9 +193,10 @@ def export(
 def list_runs() -> None:
     """List runs, statuses, and source labels."""
     with get_session_factory()() as session:
-        typer.echo("RUN ID | STATUS | DATA_SOURCE")
+        typer.echo("RUN ID | STATUS | DATA_SOURCE | SOURCE LABEL")
         for row in stored_runs(session):
-            typer.echo(f"{row.id} | {row.status} | {row.data_source}")
+            label = DATA_SOURCE_LABELS.get(row.data_source, "Source not recorded")
+            typer.echo(f"{row.id} | {row.status} | {row.data_source} | {label}")
 
 
 @app.command()

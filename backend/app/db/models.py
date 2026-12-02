@@ -61,7 +61,10 @@ class Post(Base):
             "instr(snippet, char(0)) = 0 AND length(snippet) <= 300",
             name="ck_posts_snippet_length",
         ),
-        CheckConstraint("phrase_match IN ('exact', 'variant')", name="ck_posts_phrase_match"),
+        CheckConstraint(
+            "phrase_match IN ('exact', 'variant', 'tokens_all', 'tokens_partial', 'none')",
+            name="ck_posts_phrase_match",
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
@@ -72,9 +75,10 @@ class Post(Base):
     posted_at: Mapped[datetime | None]
     snippet: Mapped[str] = mapped_column(String(300))
     provider_ref: Mapped[str | None]
-    phrase_match: Mapped[str] = mapped_column(String(8))
+    phrase_match: Mapped[str] = mapped_column(String(14))
     comment_count_reported: Mapped[int | None]
     comments_retrieved: Mapped[int] = mapped_column(default=0)
+    comment_retrieval_unverified: Mapped[bool] = mapped_column(default=False, server_default="0")
 
 
 class Commenter(Base):
@@ -95,6 +99,7 @@ class Commenter(Base):
     organization: Mapped[str | None]
     location: Mapped[str | None]
     persona_label: Mapped[str | None]
+    analysis_method: Mapped[str | None] = mapped_column(String(16))
     signals_json: Mapped[dict[str, bool | float | str | list[str]]] = mapped_column(
         JSON, default=dict
     )
@@ -116,6 +121,10 @@ class Commenter(Base):
     weak_identity: Mapped[bool] = mapped_column(default=False)
     needs_review: Mapped[bool] = mapped_column(default=False)
     is_test_record: Mapped[bool] = mapped_column(default=False)
+
+    @property
+    def has_rule_classification(self) -> bool:
+        return bool(self.analysis_method and self.analysis_method.startswith("rules+"))
 
 
 class PostCommentLink(Base):

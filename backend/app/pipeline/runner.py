@@ -1,3 +1,4 @@
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -20,6 +21,8 @@ DEFAULT_PHRASE = "K12 B2B Sales"
 MAX_PHRASE_LENGTH = 120
 STAGES = ("phrase_input", "post_discovery", "commenter_extraction")
 SOURCE_BY_MODE = {"test": LABELED_TEST_DATASET, "api": "API", "supplied": "SUPPLIED"}
+NO_MATCH_MESSAGE = "No posts in this dataset match this phrase. Use Supplied URLs or Live API mode."
+_KEYCAP_EMOJI = re.compile(r"[0-9#*]\ufe0f?\u20e3")
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,14 +40,20 @@ class RunSummary:
     run_id: str
     counts: RunCounts
     warnings: list[str]
+    no_match_message: str | None = None
 
 
 def normalize_phrase(phrase: str) -> str:
+    """Collapse whitespace and validate the search phrase for every entry point."""
     normalized = " ".join(phrase.split())
     if not normalized:
         raise ValueError("Search phrase must not be empty.")
     if not 3 <= len(normalized) <= MAX_PHRASE_LENGTH:
         raise ValueError(f"Search phrase must have 3-{MAX_PHRASE_LENGTH} characters.")
+    # Keycap emoji contain digit code points but do not make an emoji-only phrase valid.
+    text = _KEYCAP_EMOJI.sub("", normalized)
+    if sum(char.isalpha() or char.isdecimal() for char in text) < 2:
+        raise ValueError("Search phrase must contain at least two letters or digits.")
     if contains_contacts(normalized):
         raise ValueError("Search phrase must not include contact information.")
     return normalized
@@ -78,9 +87,11 @@ def run_stages_1_to_3(
     previous = session.get(Run, run_id) if run_id is not None else None
     if run_id is not None and previous is None:
         raise ValueError("Cannot rerun an unknown run ID.")
-    search_phrase = normalize_phrase(
-        phrase if phrase is not None else previous.phrase if previous else DEFAULT_PHRASE
-    )
+    if previous is not None and phrase is None:
+        # An upload or queued job uses the phrase accepted when its run was created.
+        search_phrase = previous.phrase
+    else:
+        search_phrase = normalize_phrase(DEFAULT_PHRASE if phrase is None else phrase)
     if provider is None:
         provider = get_provider(previous.mode if previous else None)
     mode = provider.name
@@ -131,6 +142,10 @@ def run_stages_1_to_3(
         run.finished_at = None
         run.warnings_json = []
         run.config_json = {**(run.config_json or {}), "posts_per_run": limit}
+        run.config_json.pop("no_match_message", None)
+        run.config_json.pop("extracted_commenters", None)
+        for key in ("analysis_method", "analysis_methods", "analysis_mode", "analysis_quality"):
+            run.config_json.pop(key, None)
         set_stage("running")
         session.add(run)
         session.flush()
@@ -145,6 +160,10 @@ def run_stages_1_to_3(
         warnings.extend(result.warnings)
         if len(records) < limit:
             warnings.append(f"Requested {limit} posts; only {len(records)} are available.")
+        no_match_message = None
+        if not any(record.phrase_match != "none" for record in records.values()):
+            no_match_message = NO_MATCH_MESSAGE
+            warnings.append(no_match_message)
         posts = persist_posts(session, run.id, records)
         set_stage("completed")
 
@@ -157,6 +176,12 @@ def run_stages_1_to_3(
         run.status = "completed"
         run.finished_at = utc_now()
         run.warnings_json = warnings
+        if no_match_message:
+            run.config_json = {
+                **run.config_json,
+                "no_match_message": no_match_message,
+                "extracted_commenters": extraction.commenters,
+            }
         summary = RunSummary(
             current_id,
             RunCounts(
@@ -168,6 +193,7 @@ def run_stages_1_to_3(
                 weak_identities=extraction.weak_identities,
             ),
             warnings,
+            no_match_message,
         )
         if commit:
             session.commit()

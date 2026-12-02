@@ -1,6 +1,6 @@
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from threading import Lock
 
 from sqlalchemy import func, select, update
@@ -10,7 +10,7 @@ from app.audit import database_has_contacts
 from app.config import get_settings
 from app.db.models import Commenter, Post, PostCommentLink, Run, utc_now
 from app.llm.client import LlmClient, LlmClientError, ModelHTTPError
-from app.pipeline.analysis import REVIEW_WARNING_PREFIX, analyze_run
+from app.pipeline.analysis import analyze_run
 from app.pipeline.ranking import rank_run
 from app.pipeline.runner import (
     DEFAULT_PHRASE,
@@ -23,6 +23,7 @@ from app.pipeline.runner import (
 )
 from app.providers.base import DataProvider, ProviderDataError, ProviderNotConfigured
 from app.providers.registry import get_provider
+from app.schemas.provider import SuppliedInput
 
 PIPELINE_STAGES = (*STAGES, "analysis", "ranking")
 ACTIVE_STATUSES = ("queued", "running")
@@ -59,14 +60,14 @@ def create_run(
     posts_per_run: int | None = None,
     *,
     awaiting_data: bool = False,
-    use_configured_supplied_file: bool | None = None,
+    supplied_input: SuppliedInput | None = None,
 ) -> str:
     limit = posts_per_run if posts_per_run is not None else get_settings().posts_per_run
     if mode not in SOURCE_BY_MODE or limit < 1:
         raise ValueError("Invalid data mode or post limit.")
     config: dict[str, object] = {"posts_per_run": limit}
-    if mode == "supplied" and use_configured_supplied_file is not None:
-        config["supplied_input"] = "configured_file" if use_configured_supplied_file else "payload"
+    if mode == "supplied" and supplied_input is not None:
+        config["supplied_input"] = supplied_input
     row = Run(
         phrase=normalize_phrase(phrase),
         mode=mode,
@@ -127,7 +128,7 @@ def _stored_ingestion(session: Session, run: Run) -> RunSummary:
             merged_groups=sum(links > 1 for _, links in people),
             weak_identities=sum(weak for weak, _ in people),
         ),
-        [warning for warning in run.warnings_json if not warning.startswith(REVIEW_WARNING_PREFIX)],
+        run.warnings_json,
     )
 
 
@@ -138,10 +139,11 @@ def run_pipeline(
     phrase: str = DEFAULT_PHRASE,
     provider: DataProvider | None = None,
     posts_per_run: int | None = None,
+    supplied_input: SuppliedInput | None = None,
     client_factory: ClientFactory | None = None,
     resume: bool = False,
 ) -> PipelineResult:
-    """Publish progress without committing data until all five stages succeed."""
+    """Publish progress and commit a completed ranked or no-match run atomically."""
     if resume:
         # Lock the snapshot for the transaction so readers keep seeing the last ranked version.
         claim = (
@@ -156,7 +158,9 @@ def run_pipeline(
     else:
         if run_id is None:
             provider = provider or get_provider()
-            run_id = create_run(session, phrase, provider.name, posts_per_run)
+            run_id = create_run(
+                session, phrase, provider.name, posts_per_run, supplied_input=supplied_input
+            )
         if not transition_run(session, run_id, "queued", "running"):
             raise PipelineError("Run is not queued.")
 
@@ -185,6 +189,19 @@ def run_pipeline(
                 commit=False,
                 progress=progress,
             )
+            if summary.no_match_message:
+                if database_has_contacts(session, run_id):
+                    raise PipelineError(
+                        "Run contains contact details outside the permitted fields."
+                    )
+                run.stage_statuses = {**statuses, "analysis": "skipped", "ranking": "skipped"}
+                session.commit()
+                return PipelineResult(
+                    summary,
+                    0,
+                    0,
+                    dict.fromkeys(("prompt_tokens", "completion_tokens", "total_tokens"), 0),
+                )
         progress(4, {"analysis": "running"})
         client = (client_factory or model_client)(session, run_id)
         if run.mode == "test":
@@ -214,7 +231,12 @@ def run_pipeline(
             summary.counts.posts,
             summary.counts.commenters,
         )
-        return PipelineResult(summary, reviews, client.call_count, client.token_usage.copy())
+        return PipelineResult(
+            replace(summary, warnings=run.warnings_json),
+            reviews,
+            client.call_count,
+            client.token_usage.copy(),
+        )
     except Exception as error:
         session.rollback()
         if isinstance(error, PipelineError):

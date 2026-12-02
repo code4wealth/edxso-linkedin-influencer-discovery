@@ -9,7 +9,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "test": "tsc --strict --esModuleInterop --skipLibCheck --target ES2021 --module commonjs --jsx react-jsx --outDir .next/tests tests/run-analysis-notice.test.tsx && node --test .next/tests/tests/run-analysis-notice.test.js"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.0",

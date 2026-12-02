@@ -28,7 +28,7 @@ function FitGauge({ counts }: { counts: { high: number; moderate: number; low: n
         strokeDashoffset={-segment.before / total} initial={reduced ? false : { strokeDasharray: "0 1" }} animate={{ strokeDasharray: `${segment.count / total} 1` }} transition={{ duration: reduced ? 0 : 0.7 }} />)}
     </svg><div><strong>{total ? `${Math.round(counts.high * 100 / total)}%` : "—"}</strong><span>High-fit leads</span></div></div>
     <ul className="gauge-legend">{segments.map(({ key, label, count }) => <li key={key}><i className={key} />{label}<b>{count}</b></li>)}</ul>
-    <p className="chart-note">{total ? `${total} classified` : "No classified profiles"}{counts.review ? ` · ${counts.review} in review` : ""}</p>
+    <p className="chart-note">{total ? `${total} with persona results` : "No persona results"}{counts.review ? ` · ${counts.review} unclassified` : ""}</p>
   </>;
 }
 
@@ -55,11 +55,11 @@ function Engagement({ posts, selected, onPost, top }: { posts: Post[]; selected:
     <div className="engagement-legend"><span><i /> Extracted comments</span><span><i /> Reported visible</span></div>
     <div className="bar-scroll"><div className="engagement-bars" style={{ gridTemplateColumns: `repeat(${posts.length}, minmax(42px, 1fr))` }}>
       {posts.map((post, index) => <button type="button" key={post.id} className={post.id === top?.id ? "top-bar" : undefined} aria-pressed={selected === post.id}
-        onClick={() => onPost(post.id)} aria-label={`P${index + 1}: ${post.comments_retrieved} extracted, ${post.comment_count_reported ?? "unknown"} reported visible`}>
+        onClick={() => onPost(post.id)} aria-label={`P${index + 1}: ${post.comments_retrieved} extracted, ${post.comment_count_reported ?? "unknown"} reported visible, ${post.comment_completeness}`}>
         <span className="bar-track" aria-hidden="true">
           {post.comment_count_reported != null && <span className="bar-reported" style={{ height: `${Math.max(2, 100 * post.comment_count_reported / max)}%` }} />}
           <motion.span className="bar-extracted" initial={reduced ? false : { scaleY: 0 }} animate={{ scaleY: 1 }} transition={{ duration: reduced ? 0 : 0.4, delay: reduced ? 0 : Math.min(index, 8) * 0.04 }} style={{ height: `${Math.max(2, 100 * post.comments_retrieved / max)}%` }} />
-          <span className="bar-tooltip">{post.comments_retrieved} extracted</span>
+          <span className="bar-tooltip">{post.comments_retrieved} extracted · {post.comment_completeness}</span>
         </span><code>P{index + 1}</code>
       </button>)}
     </div></div>
@@ -92,13 +92,14 @@ function Funnel({ people, posts, raw, high, multi, counts }: { people: Person[];
           initial={reduced ? false : { opacity: 0 }} animate={{ opacity: 0.8 }} transition={{ delay: reduced ? 0 : 0.36, duration: reduced ? 0 : 0.34 }} />}
       </g>)}
     </svg><div><strong>{people.length ? `${Math.round(high * 100 / people.length)}%` : "—"}</strong><span>High-fit conversion</span></div></div>
-    <ul className="gauge-legend funnel-legend">{tiers.filter(tier => tier.key !== "review" || tier.count > 0).map(({ key, count }) => <li key={key}><i className={key} />{fitLabels[key]} <b>{count}</b></li>)}<li><i className="hatched" />URL not supplied <b>{missing}</b></li></ul>
+    <ul className="gauge-legend funnel-legend">{tiers.filter(tier => tier.key !== "review" || tier.count > 0).map(({ key, count }) => <li key={key}><i className={key} />{fitLabels[key]} <b>{count}</b></li>)}<li><i className="hatched" />profile link missing <b>{missing}</b></li></ul>
     <dl className="funnel-metrics">{[["Posts", posts.length], ["Raw comments", raw], ["Deduplicated", people.length], ["High fit", high], ["Multi-post", multi]].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
   </>;
 }
 
-export function Insights({ posts, people, filters, loading, loaded, update, filterPost }: {
+export function Insights({ posts, people, filters, loading, loaded, noMatch, extractedCommenters, update, filterPost }: {
   posts: Post[]; people: Person[]; filters: Filters; loading: boolean; loaded: boolean;
+  noMatch: boolean; extractedCommenters?: number;
   update: (filters: Partial<Filters>) => void; filterPost: (id: string) => void;
 }) {
   const counts = { high: 0, moderate: 0, low: 0, review: 0 };
@@ -118,10 +119,12 @@ export function Insights({ posts, people, filters, loading, loaded, update, filt
     }
   }
   const raw = posts.reduce((sum, post) => sum + post.comments_retrieved, 0);
+  const unique = extractedCommenters ?? people.length;
+  const ranked = loaded && !noMatch;
   const top = posts.reduce<Post | undefined>((best, post) => !best || post.comments_retrieved > best.comments_retrieved ? post : best, undefined);
   const topSignals = [...signals].sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0])).slice(0, 10);
   const overlap = people.length ? `${Math.round(multi * 100 / people.length)}%` : "—";
-  const waiting = loading ? "Loading this run…" : "Run a discovery or open a saved run.";
+  const waiting = noMatch ? "Ranking was skipped." : loading ? "Loading this run…" : "Run a discovery or open a saved run.";
   const placeholder = <div className={`widget-empty${loading ? " skeleton" : ""}`}>{waiting}</div>;
   return <section className="workspace-section analytics-section" id="insights" aria-labelledby="insights-title" aria-busy={loading}>
     <header className="section-heading"><div><span className="eyebrow"><Activity size={14} /> Run analytics</span><h2 id="insights-title">Discovery overview</h2></div><span className="tag">{loaded ? `${posts.length} source posts` : loading ? "Run in progress" : "No run selected"}</span></header>
@@ -131,22 +134,22 @@ export function Insights({ posts, people, filters, loading, loaded, update, filt
         {top && <div className="mini-bars" aria-hidden="true">{posts.map(post => <span key={post.id} style={{ height: `${Math.max(7, post.comments_retrieved * 100 / Math.max(top.comments_retrieved, 1))}%` }} />)}</div>}
       </Card>
       <Card order={1} id="commenter-kpi" className="unique-card" title="Unique commenters" icon={<Users size={16} />}>
-        <strong className="kpi-number">{loaded ? people.length : "—"}</strong><span className="overlap-badge"><Network size={13} /> {overlap} multi-post overlap</span>
-        {raw > 0 && <><progress className="dedupe-progress" aria-label="Unique commenters as a share of extracted comments" max={raw} value={people.length} /><p className="kpi-caption">Deduplicated from {raw} extracted comments</p></>}
+        <strong className="kpi-number">{loaded ? unique : "—"}</strong>{!noMatch && <span className="overlap-badge"><Network size={13} /> {overlap} multi-post overlap</span>}
+        {raw > 0 && <><progress className="dedupe-progress" aria-label="Unique commenters as a share of extracted comments" max={raw} value={unique} /><p className="kpi-caption">Deduplicated from {raw} extracted comments</p></>}
       </Card>
       <article className="insight-card dual-kpi"><div className="dual-stats">
-        <button type="button" className="dual-high" disabled={!loaded} aria-pressed={filters.classified && filters.min === displayHighFit} onClick={() => update({ min: filters.classified && filters.min === displayHighFit ? 0 : displayHighFit, classified: !(filters.classified && filters.min === displayHighFit) })}><span>High-fit leads ({displayHighFit}+)</span><strong>{loaded ? counts.high : "—"}</strong><i aria-hidden="true"><ArrowUpRight size={14} /></i></button>
-        <button type="button" className="dual-multi" disabled={!loaded} aria-pressed={filters.multi} onClick={() => update({ multi: !filters.multi })}><span>Multi-post engagers (2+)</span><strong>{loaded ? multi : "—"}</strong></button>
+        <button type="button" className="dual-high" disabled={!ranked} aria-pressed={filters.classified && filters.min === displayHighFit} onClick={() => update({ min: filters.classified && filters.min === displayHighFit ? 0 : displayHighFit, classified: !(filters.classified && filters.min === displayHighFit) })}><span>High-fit leads ({displayHighFit}+)</span><strong>{ranked ? counts.high : "—"}</strong><i aria-hidden="true"><ArrowUpRight size={14} /></i></button>
+        <button type="button" className="dual-multi" disabled={!ranked} aria-pressed={filters.multi} onClick={() => update({ multi: !filters.multi })}><span>Multi-post engagers (2+)</span><strong>{ranked ? multi : "—"}</strong></button>
       </div><PostSparkline posts={posts} /><div className="dual-footer"><span>{posts.length ? "Extracted comments by post" : "Engagement by post"}</span><a href="#funnel">See all insights <ArrowRight size={14} /></a></div></article>
     </div>
     <div className="analytical-grid">
       <Card order={3} className="engagement-card" title="Commenter engagement by post" icon={<ChartNoAxesCombined size={16} />}>{loaded ? <Engagement posts={posts} selected={filters.post} onPost={filterPost} top={top} /> : placeholder}</Card>
-      <Card order={4} id="funnel" className="funnel-card" title="6-stage discovery funnel" icon={<GitBranch size={16} />}>{loaded ? <Funnel people={people} posts={posts} raw={raw} high={counts.high} multi={multi} counts={counts} /> : placeholder}</Card>
+      <Card order={4} id="funnel" className="funnel-card" title="6-stage discovery funnel" icon={<GitBranch size={16} />}>{ranked ? <Funnel people={people} posts={posts} raw={raw} high={counts.high} multi={multi} counts={counts} /> : placeholder}</Card>
     </div>
     <div className="ecosystem-grid">
-      <Card order={5} className="fit-card" title="School-ecosystem fit" icon={<CircleGauge size={16} />}>{loaded ? <FitGauge counts={counts} /> : placeholder}</Card>
+      <Card order={5} className="fit-card" title="School-ecosystem fit" icon={<CircleGauge size={16} />}>{ranked ? <FitGauge counts={counts} /> : placeholder}</Card>
       <Card order={6} id="persona-cluster" className="persona-card" title="School-ecosystem persona cluster" icon={<Network size={16} />}>
-        {loaded ? <div className="map-canvas"><span className="map-center"><Network size={16} /> School ecosystem</span>
+        {ranked ? <div className="map-canvas"><span className="map-center"><Network size={16} /> School ecosystem</span>
           <svg viewBox="0 0 300 170" preserveAspectRatio="none" aria-hidden="true"><path d="M150 85 67 30 M150 85 234 30 M150 85 67 131 M150 85 234 131" /></svg>
           {personas.slice(0, 4).map(group => {
             const count = people.filter(person => inPersona(person, group.id)).length;
@@ -159,7 +162,7 @@ export function Insights({ posts, people, filters, loading, loaded, update, filt
       </Card>
       <Card order={8} className="signals-card" title="Ecosystem indicators" icon={<Fingerprint size={16} />}>
         {topSignals.length ? <div className="signal-cloud">{topSignals.map(([key, signal]) => <button type="button" key={key} aria-pressed={filters.signal === key}
-          onClick={() => update({ signal: filters.signal === key ? "" : key })}>#{signal.label} <code>{signal.count}</code></button>)}</div> : <p className="chart-note">{loaded ? "No ecosystem signals were extracted." : "Signals appear after AI analysis."}</p>}
+          onClick={() => update({ signal: filters.signal === key ? "" : key })}>#{signal.label} <code>{signal.count}</code></button>)}</div> : <p className="chart-note">{noMatch ? "AI analysis was skipped." : loaded ? "No ecosystem signals were extracted." : "Signals appear after AI analysis."}</p>}
       </Card></div>
     </div>
   </section>;

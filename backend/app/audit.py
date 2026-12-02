@@ -23,7 +23,8 @@ from app.db.models import (
     Run,
     utc_now,
 )
-from app.providers.base import contains_contacts
+from app.http_policy import service_url
+from app.privacy import contains_contacts
 
 _BLOCKED = {
     "playwright",
@@ -187,14 +188,11 @@ def source_findings(root: Path) -> list[Check]:
             get_settings().llm_fallback_base_url,
             get_settings().embedding_base_url,
         ):
-            host = (urlsplit(base).hostname or "").lower().rstrip(".")
-            if any(
-                host == domain or host.endswith("." + domain)
-                for domain in ("linkedin.com", "licdn.com")
-            ):
-                findings.append(
-                    Check("Prohibited configured service host", False, "backend/app/config.py:29")
-                )
+            if base:
+                try:
+                    service_url(base)
+                except ValueError as error:
+                    findings.append(Check(str(error), False, "backend/app/config.py:29"))
     except (OSError, ValueError, SyntaxError, KeyError):
         findings.append(Check("Cannot inspect runtime sources", False, "backend/pyproject.toml:1"))
     return sorted(set(findings), key=lambda item: (item.location, item.name))
@@ -413,7 +411,7 @@ def audit_checks(session: Session, root: Path = PROJECT_ROOT) -> list[Check]:
                 Check(
                     "No emails or phones in stored text",
                     not database_has_contacts(session),
-                    "backend/app/providers/base.py:24",
+                    "backend/app/privacy.py:12",
                 ),
                 Check(
                     "Every run has the correct data source",
