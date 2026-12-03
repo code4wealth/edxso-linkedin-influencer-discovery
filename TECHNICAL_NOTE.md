@@ -2,43 +2,66 @@
 
 ## 1. System Architecture
 
-Next.js and the Typer CLI share a [six-stage pipeline](docs/ARCHITECTURE.md) through FastAPI and direct Python calls, respectively. [SQLite](docs/schema.sql) links runs, posts, commenters and excerpts. Dedupe uses profile URL, provider ID, or name and headline (weak identity). CSV has one row per comment link plus post-only rows; JSON groups the links by post and commenter.
+The Next.js dashboard starts runs through FastAPI. The Typer CLI calls the same Python pipeline directly. Both can read a saved run without repeating discovery or model calls. The pipeline takes a phrase, selects posts, ingests comments, analyzes the commenters, ranks them, and prepares exports. The [README diagrams](README.md#architecture) show how these parts fit together.
+
+[SQLite](docs/schema.sql) stores the posts, commenters, and a link for each retained comment. The app deduplicates by normalized profile URL, then provider ID, then name and headline. The last case is flagged as a weak identity. A commenter can appear once in the ranking and still link to many posts. CSV has one row per comment link and preserves posts without links; JSON groups the same links under both posts and commenters.
 
 ## 2. Data Retrieval and LinkedIn API Limitations
 
-LinkedIn lacks a public general-purpose search and comments API. The app uses supplied records, licensed providers, or `LABELED_TEST_DATASET`; it does not scrape or sign in. Match levels are `exact`, `variant`, `tokens_all`, `tokens_partial`, and `none`. Test mode excludes `none`. With no match, the run skips analysis, ranking and ranked exports.
+LinkedIn does not offer a public API for general phrase-based post search and comment extraction. The app never fetches LinkedIn pages or signs in. It accepts customer-supplied JSON or CSV (`SUPPLIED`), records from a configured licensed provider (`API`), or the fictional fixture (`LABELED_TEST_DATASET`). The final private sample was collected manually and entered through supplied mode. The public demo uses the labeled test fixture.
 
-The author collected a hiring-heavy sample using their own LinkedIn account. Dates are approximate; EDXSO did not verify it. Offline ingestion found five posts, 57 comments and replies, and 53 unique commenters with supplied links. The source did not report per-post totals.
+From strongest to weakest, `phrase_match` is `exact` (literal), `variant` (normalized case, dashes, or whitespace), `tokens_all`, `tokens_partial`, or `none`. Test mode excludes `none`. Supplied and API modes keep the newest eligible posts up to the limit and warn on weak matches. If every retained post is `none`, those modes keep the records and skip analysis, ranking, and ranked exports.
+
+For production, choose a licensed provider or customer-supplied exports after reviewing terms, permitted access and processing, coverage, and total cost. The vendor adapter has been exercised with mocks; live coverage and cost have not been established.
 
 ## 3. AI/ML Ranking Method
 
-The score estimates K–12 outreach fit for any phrase. Embeddings compare text with school-sector and unrelated anchors. Chat classifies personas using validated JSON. Explanations cite source evidence and engagement; unsupported facts stay unknown.
+The score estimates K–12 outreach fit for any search phrase. Chat classifies personas using JSON checked against a schema. The app checks quotations against the input and leaves unsupported profile facts unknown. Embeddings compare the text with school-sector and unrelated examples; the gap between their best matches gives the similarity input. The final supplied run used `llm+embedding` for every commenter (`analysis_quality=full`, no review rows).
 
 | Component | Maximum | How points are assigned |
 | --- | ---: | --- |
-| Persona fit | 50 | Blend 60% role fit and 40% similarity; local TF-IDF can score without a role match. |
+| Persona fit | 50 | With embeddings, multiply the 60% role-fit / 40% similarity blend by role confidence. With local TF-IDF, only the role term is confidence-weighted. |
 | Multi-school reach | 30 | Award 0, 12, 22.5, or 30 points based on evidence of reach. |
-| Engagement depth | 20 | Blend 60% repeat substantive engagement and 40% excerpt substance. |
+| Engagement depth | 20 | Blend 60% repeat engagement across distinct posts and 40% excerpt substance. A repeat counts only when its post has a substantive excerpt. |
 
-Scores use a ≥75 outreach gate; the workspace displays ≥80, 50 to <80, and <50 bands. In `auto`, unavailable chat falls back to grounded role rules and marks affected rows for review; unavailable embeddings trigger TF-IDF for the entire run. Fallback scores are provisional. `local_only` makes zero model calls. `--resume` retries review rows while retaining the run’s similarity method.
+Python adds the points and rounds the total to two decimals. The explanation cites a source excerpt and describes engagement. The outreach gate is ≥75; the dashboard bands are ≥80, 50 to <80, and <50. In `auto`, unavailable chat falls back to rules and flags affected rows for review; unavailable embeddings trigger local TF-IDF for the run. Fallback scores are provisional. `local_only` makes no model requests.
 
 <div style="break-after: page;"></div>
 
 ## 4. Privacy and Data Protection
 
-Ingestion redacts recognized email and phone patterns before truncation; excerpts are capped at 280 characters. Model payloads omit name and profile URL fields, though headlines, excerpts, and chat's post snippets can still identify people. Service endpoints use HTTPS except for loopback development. Purge cascades through SQLite, including model cache, but excludes queued and running runs. Schedule purge to enforce the default 30-day retention. Delete inputs, exports, downloads, and backups separately.
+For posts, the app keeps source URLs, public author fields, dates, and snippets. For commenters it keeps a display name, available profile URL or provider ID, headline, public role, organization and location when supported, and comment excerpts of up to 280 characters. It also stores run links, analysis, scores, and validated model cache entries. Ingestion removes recognized email and phone patterns before truncation. Redaction does not anonymize the text.
+
+Google Gemini processed the final supplied run: `gemini-3.5-flash-lite` for chat and `gemini-embedding-001` for embeddings. Both received sanitized headlines and comment excerpts; chat also received short post snippets. Model requests omit name and profile URL fields. Free text can still identify people. Author’s provider terms review date: **[DATE REVIEWED]**.
+
+The default retention window is 30 days. A scheduled purge can enforce it; a CLI or API action can also delete an inactive run. Purge removes the run’s SQLite records and model cache. Raw and prepared inputs, exports, browser downloads, and backups must be removed separately. Keep those files and credentials out of Git.
 
 ## 5. Limitations
 
-Reported counts measure agreement with a source; approximate dates do not establish freshness. The private run used provisional local rankings and kept both exports private. The vendor adapter has been tested with mocks. Production requires authorized access and processing, a terms and coverage review, human validation of rankings, and authentication, access controls, a durable queue and scheduled retention for shared use.
+Agreement with displayed counts does not prove completeness: LinkedIn may count replies differently, and some displayed text was truncated. Post dates are approximate. Comment dates were dropped as unreliable. Missing public facts limit the evidence available to the models.
+
+EDXSO did not verify the supplied sample or review the ranking. There is no labeled accuracy evaluation for the real data. `full` describes model coverage, not accuracy or suitability for outreach. The MVP runs locally; shared use would require authentication, access controls, durable jobs, and scheduled retention.
 
 ## 6. Local Setup
 
-Install Python 3.12+ and Node.js 20.9+. Follow the [README setup](README.md#local-setup-windows-powershell) to migrate SQLite and start FastAPI and Next.js in `local_only`. In the workspace at `http://localhost:3000`, choose **Labeled test dataset** and enter `K12 B2B Sales`. From `backend/`, the equivalent is `python -m cli run --phrase "K12 B2B Sales" --mode test --export-dir ./exports`. See the [seven-minute demo plan](docs/DEMO.md).
+Install Python 3.12+ and Node.js 20.9+. Follow the [README quick start](README.md#local-setup-windows-powershell) to migrate SQLite and start FastAPI and Next.js with `ANALYSIS_MODE=local_only`. At `http://localhost:3000`, choose **Labeled test dataset** and enter `K12 B2B Sales`. From `backend/` with the virtual environment active, `python -m cli run --mode test --phrase "K12 B2B Sales" --export-dir ./exports` generates the same labeled snapshot format. No model credentials are needed. For supplied model analysis, configure authorized model services locally and keep private inputs and outputs separate from the [demo](docs/DEMO.md).
 
 <div style="break-after: page;"></div>
 
 ## Appendix: Test Run Evidence
+
+### Final model-backed supplied run
+
+The author manually selected five public posts from a larger private collection before ranking the selection and checked the links and totals on 3 Dec 2026. In selection order, retrieved/reported were **23/23, 6/6, 3/3, 12/12, and 11/11**. Preparation retained five approximate post dates and dropped 55 comment dates. The run stored **5 posts, 43 unique commenters, and 55 comment links**. The post match counts were one `tokens_all`, three `tokens_partial`, and one `none`.
+
+| Snapshot or check | Model calls | Outcome |
+| --- | ---: | --- |
+| Synthetic chat check before the supplied run | 1 chat | HTTP 200 and valid structured reply. |
+| New supplied run | 12 chat, 2 embedding | `mixed`, `reduced`: 38 `llm+embedding` and 5 `rules+embedding`. One HTTP 503 and three unusable structured replies; no HTTP 429 or timeout. |
+| First resume | 1 chat | HTTP 503; all five review rows remained. No further request in this attempt. |
+| Successful resume | 2 chat | The batch passed after one schema repair. No HTTP 429, 503, timeout, or embedding call. `llm+embedding`, `full`, 0 needing review. |
+
+The final scores were **0.00 / 9.07 / 64.11** minimum, median, and maximum. No score reached 75. All 43 commenters engaged with just one selected post, so none earned repeat-engagement points. Role, organization, and location were populated for **35 / 16 / 0**. One persona changed and three people moved more than five places compared with the first ranking. The final private CSV and JSON in `exports/llm-resumed/` reconcile with SQLite by post, commenter, score, and comment link. The original supplied snapshot and first resume were kept separately.
 
 ### Earlier model-backed synthetic run — `LABELED_TEST_DATASET`
 
@@ -61,7 +84,7 @@ The embedding contrast is the best cosine score across eight persona anchors and
 
 In the held-out 50-person fixture, min/median/max were `0.52887/0.60373/0.82201` for school persona similarity, `0.56483/0.62152/0.73188` for non-school similarity, and `−0.15814/−0.00396/0.15050` for the margin. The cutoff got 13 of 14 labeled relevance cases right; the other 36 contribute only to the distributions. The advisor, vendor, and technician margins were `0.09935`, `0.00035`, and `−0.01228`. These checks do not estimate real-world ranking quality.
 
-### Offline supplied run — `SUPPLIED`
+### Earlier five-post baseline — `SUPPLIED`
 
 The posts below are numbered newest first by their approximate supplied dates. A dash means the source did not report a total.
 
@@ -76,6 +99,8 @@ The posts below are numbered newest first by their approximate supplied dates. A
 All five reported totals were unknown. Preparation removed three emails, zero phone numbers, and nine inconsistent pre-post timestamps without changing the raw file. After synthetic validation of the revised ranking, one `local_only` rerun ranked 53 commenters with 57 traceable links and zero model requests. The private CSV and JSON reconciled with SQLite. The minimum, median, and maximum provisional scores were 0.00, 2.15, and 35.71. See the [baseline and revised aggregates](docs/ASSIGNMENT_REPORT.md#what-the-real-sample-showed).
 
 Earlier alternate-phrase checks found one `tokens_all`, two `tokens_partial`, and two `none` for `school leadership` in the private input; `cricket coaching` had five `none`. Both phrases had zero matches in the test fixture. The three no-match runs completed without model calls or ranked exports.
+
+A later baseline pass recorded hand-checked totals matching all 57 rows and produced `rules+embedding`: 53 embedding scores, 53 review rows, three embedding calls and a chat HTTP 401. The baseline input, database and exports were backed up under the ignored `real-data/` directory before preparing the final selection.
 
 ### Local verification
 

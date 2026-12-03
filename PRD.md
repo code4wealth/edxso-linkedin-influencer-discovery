@@ -12,11 +12,13 @@ LinkedIn offers no public API for phrase-based post search or comment extraction
 
 | Mode | Provider | Description |
 |---|---|---|
-| `api` | `ApiProvider` | Compliant third-party LinkedIn data API, configured in `.env` (base URL, key, endpoint mapping). Disabled if unconfigured. |
+| `api` | `ApiProvider` | Authorized licensed vendor, configured in `.env` (base URL, key, endpoint mapping). Disabled if unconfigured. |
 | `supplied` | `SuppliedProvider` | User supplies post URLs plus exported/supplied comment payloads (JSON/CSV file or upload). |
 | `test` | `TestProvider` | Synthetic dataset labeled `DATA_SOURCE: LABELED_TEST_DATASET`. Zero real identities. |
 
 Prohibited for LinkedIn access: scraping, browser or login automation, cookie reuse, CAPTCHA bypass, and rate-limit evasion. The CLI `audit` and adapter tests check the app's data boundaries.
+
+Choose a licensed provider or customer-supplied exports for production after reviewing terms, processing permissions, coverage, and costs.
 
 ## 4. Target personas (relevance anchors)
 School/education consultants and advisors; former principals; school directors and owners; trustees/board members; education entrepreneurs; school network/chain operators; professionals working across multiple schools; and people with relationships with school decision-makers (for example, partnership managers and association organizers). See the [persona anchors](backend/app/llm/prompts.py).
@@ -43,17 +45,17 @@ School/education consultants and advisors; former principals; school directors a
 - Keep records with missing profile URLs and expose `profile_link_missing`. Deduplicate by normalized URL, then provider ID, then name and headline; mark only the last case as `weak_identity`.
 
 ### Stage 4 — AI Analysis
-- Per unique commenter, build a profile text (headline, role/org hints, location hints, comment excerpts).
+- Per unique commenter, build model inputs from sanitized headlines and comment excerpts. Chat also receives short post snippets for context. Model requests omit name and profile URL fields. Preserve supplied public profile facts where available.
 - Compare profile text against K–12 and non-school anchors with embeddings or local TF-IDF. Use one similarity method per run.
 - Validate structured chat classification against [`schemas/analysis.py`](backend/app/schemas/analysis.py), ground evidence in the input, and leave unsupported profile facts unknown.
-- `auto` falls back independently to grounded rules and local similarity. Reduced-quality results are provisional; unusable chat marks rows for review. `local_only` disables all model requests. Record the method for each commenter and the run.
+- `auto` falls back independently to grounded rules and local similarity. Reduced-quality results are provisional; unusable chat marks rows for review. `local_only` disables all model requests. Record `llm+embedding`, `llm+local`, `rules+embedding`, or `rules+local` for each commenter; a run with different methods records `mixed` and the methods used.
 
 ### Stage 5 — Ranking
 Deterministic formula over structured inputs (0–100):
 
 | Component | Weight | Definition |
 |---|---|---|
-| Persona Fit | 50 | Blend 60% role evidence and 40% similarity. With local TF-IDF, role confidence scales the role term only; local anchor similarity can contribute independently. |
+| Persona Fit | 50 | Blend 60% role fit and 40% similarity. With embeddings, role confidence scales the blend. With local TF-IDF, confidence scales only the role term; local similarity can contribute independently. |
 | Multi-School Reach | 30 | Map evidenced level 0–3 to `0, .4, .75, 1.0`. |
 | Engagement Depth | 20 | `0.6 * repeat + 0.4 * comment_substance`; repeat uses distinct posts with a substantive excerpt and is independent of persona. Only the best excerpt on each post counts. |
 
@@ -108,7 +110,9 @@ Target under 2 minutes on the test fixture. New executions create separate runs.
 15. `TECHNICAL_NOTE.md` is completed and the demo script runs in 5–10 minutes.
 
 ## 10b. Real data vs test data (important)
-The brief requires 'only real, lawfully accessed data, or a clearly labelled test dataset. No fabricated profiles.' The synthetic dataset is therefore a fallback for development and offline demos only. For the strongest submission, the final demo should run in `supplied` or `api` mode on 5 real posts for "K12 B2B Sales" whose URLs and comment exports were obtained lawfully (provider with proper terms, or manually exported/supplied by the user). The UI banner always states which mode is active.
+The brief requires real, lawfully accessed data or a clearly labeled test dataset. The public walkthrough uses `LABELED_TEST_DATASET` on screen and can run offline. Criterion 5 requires the separate model-backed test run, recorded in the [technical note](TECHNICAL_NOTE.md#earlier-model-backed-synthetic-run--labeled_test_dataset).
+
+The private `SUPPLIED` run for `K12 B2B Sales` had 5 posts, 55 comment links, and 43 unique commenters. After resume, all 43 used `llm+embedding`, `analysis_quality=full`, and 0 needed review. Public documentation reports aggregates only. This is evidence of model coverage; there is no labeled accuracy evaluation for the real sample. The UI banner always states which source is active.
 
 ## 11. Deliverables map
 Working MVP (live URL if deployed, otherwise clear local setup), GitHub repo (source, README, dependencies, configuration, schema), 5–10 minute demo, short technical note (architecture, data retrieval, AI/ML method, ranking logic, limitations, setup), app (UI + CLI), repo, `README.md`, `TECHNICAL_NOTE.md`, exported CSV/JSON from the demo run, demo walkthrough.

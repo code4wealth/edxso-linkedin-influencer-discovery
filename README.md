@@ -6,7 +6,7 @@
 
 **Status:** Working local MVP. Try the clearly labeled synthetic demo without credentials. The app does not scrape LinkedIn, sign in, or send outreach messages.
 
-[Quick start](#local-setup-windows-powershell) · [Architecture](#architecture) · [Discovery workflow](#discovery-workflow) · [API and CLI](#api-and-cli) · [Repository guide](#repository-guide)
+[Quick start](#local-setup-windows-powershell) · [Architecture](#architecture) · [Workflow](#discovery-workflow) · [How ranking works](#how-ranking-works) · [Real-data run](#real-data-run) · [API and CLI](#api-and-cli)
 
 ## What you can do
 
@@ -17,48 +17,6 @@
 | **Check and share results** | Source links and excerpts in the dashboard, plus matching CSV and JSON downloads with provenance. |
 
 The built-in `K12 B2B Sales` demo produces **5 fictional posts, 76 comment records, and 50 unique commenters**. Its offline results are marked provisional. See the [demo walkthrough](docs/DEMO.md) and the [technical note](TECHNICAL_NOTE.md#appendix-test-run-evidence) for verified results.
-
-## Data sources
-
-| Mode | Data source | Input |
-| --- | --- | --- |
-| `test` | `LABELED_TEST_DATASET` | [Fictional fixture](backend/data/test_dataset/README.md), not real profiles. |
-| `supplied` | `SUPPLIED` | Lawfully acquired JSON ([template](backend/data/supplied/template.json)), or `posts.csv` and `comments.csv` via CLI. URLs alone are not sufficient. |
-| `api` | `API` | An authorized licensed vendor; disabled when unconfigured. |
-
-The dashboard, CLI, API, and exports use the same source codes. API responses and exports also include a readable `data_source_label`. Provenance identifies how the data came into the app; it does not establish freshness or completeness on LinkedIn.
-
-## Local setup (Windows PowerShell)
-
-Use Python 3.12+ and Node.js 20.9+. From the repository root:
-
-```powershell
-Set-Location backend
-py -3 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
-$env:ANALYSIS_MODE = 'local_only'
-.\.venv\Scripts\python.exe -m alembic upgrade head
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log
-```
-
-In a second terminal, from the repository root:
-
-```powershell
-Set-Location frontend
-$env:NEXT_PUBLIC_API_BASE_URL = 'http://localhost:8000'
-npm ci
-npm run dev -- --hostname 127.0.0.1
-```
-
-Open <http://localhost:3000>. FastAPI docs are at <http://localhost:8000/docs>; `/health` is a liveness check. Keep both services local; there is no production authentication. For a production frontend build, set `NEXT_PUBLIC_API_BASE_URL` **before** `npm run build`.
-
-For the synthetic demo, choose **Labeled test dataset**, enter `K12 B2B Sales`, and start discovery. The workspace also offers **Configured supplied file** (`SUPPLIED_FILE_PATH`), **Supplied URLs / JSON** (upload or paste records), and **Licensed provider API** (configured vendor). It opens the latest saved run when available. Select a source card to filter the roster or open a ranked row to inspect the score and excerpts. The Copilot accepts topics and filters such as `score >= 75` and `org: School Network`.
-
-If the default ports are occupied, choose unused local ports: change Uvicorn's `--port`, add `--port PORT` to the Next.js command, point `NEXT_PUBLIC_API_BASE_URL` at the new API URL, and set `FRONTEND_ORIGIN` for the backend to the exact browser origin.
-
-On macOS/Linux, run the backend commands from `backend/` using `python3 -m venv .venv`, `source .venv/bin/activate`, and `python` instead of the Windows executable path. Set `export ANALYSIS_MODE=local_only` for the backend and `export NEXT_PUBLIC_API_BASE_URL=http://localhost:8000` for the frontend. For optional persistent settings, copy `.env.example` to a new repository-root `.env` only if one does not already exist. No credentials are needed for the synthetic demo.
-
-With GNU Make, `make setup` installs both projects. Run `make run-api` and `make run-ui` in separate terminals. See [CONTRIBUTING.md](CONTRIBUTING.md) for test, coverage, demo, and audit commands.
 
 ## Architecture
 
@@ -89,7 +47,47 @@ flowchart TD
     Rank --> Output["6. Review the evidence and download CSV or JSON"]
 ```
 
-Each score allocates **50 points to persona fit**, **30 to multi-school reach**, and **20 to engagement**. With both model services configured, structured LLM classification and learned embeddings feed those calculations. The offline demo uses grounded rules and TF-IDF word overlap as a provisional fallback. Runs without a match do not generate rankings or ranked exports. See [discovery and ranking](#discovery-and-ranking) for the exact behavior.
+## Data sources
+
+| Mode | Data source | Input |
+| --- | --- | --- |
+| `test` | `LABELED_TEST_DATASET` | [Fictional fixture](backend/data/test_dataset/README.md), not real profiles. |
+| `supplied` | `SUPPLIED` | Lawfully acquired JSON ([template](backend/data/supplied/template.json)), or `posts.csv` and `comments.csv` via CLI. URLs alone are not sufficient. |
+| `api` | `API` | An authorized licensed vendor; disabled when unconfigured. |
+
+The dashboard, CLI, API, and exports use the same source codes. API responses and exports also include a readable `data_source_label`. Provenance identifies how the data came into the app; it does not establish freshness or completeness on LinkedIn.
+
+## Local setup (Windows PowerShell)
+
+Quick start for the labeled demo: use Python 3.12+ and Node.js 20.9+. From the repository root:
+
+```powershell
+Set-Location backend
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+$env:ANALYSIS_MODE = 'local_only'
+.\.venv\Scripts\python.exe -m alembic upgrade head
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log
+```
+
+In a second terminal, from the repository root:
+
+```powershell
+Set-Location frontend
+$env:NEXT_PUBLIC_API_BASE_URL = 'http://localhost:8000'
+npm ci
+npm run dev -- --hostname 127.0.0.1
+```
+
+Open <http://localhost:3000>. FastAPI docs are at <http://localhost:8000/docs>; `/health` is a liveness check. Keep both services local; there is no production authentication. For a production frontend build, set `NEXT_PUBLIC_API_BASE_URL` **before** `npm run build`.
+
+For the synthetic demo, choose **Labeled test dataset**, enter `K12 B2B Sales`, and start discovery. The workspace also offers **Configured supplied file** (`SUPPLIED_FILE_PATH`), **Supplied URLs / JSON** (upload or paste records), and **Licensed provider API** (configured vendor). It opens the latest saved run when available. Select a source card to filter the roster or open a ranked row to inspect the score and excerpts. The Copilot accepts topics and filters such as `score >= 75` and `org: School Network`.
+
+If the default ports are occupied, choose unused local ports: change Uvicorn's `--port`, add `--port PORT` to the Next.js command, point `NEXT_PUBLIC_API_BASE_URL` at the new API URL, and set `FRONTEND_ORIGIN` for the backend to the exact browser origin.
+
+On macOS/Linux, run the backend commands from `backend/` using `python3 -m venv .venv`, `source .venv/bin/activate`, and `python` instead of the Windows executable path. Set `export ANALYSIS_MODE=local_only` for the backend and `export NEXT_PUBLIC_API_BASE_URL=http://localhost:8000` for the frontend. For optional persistent settings, copy `.env.example` to a new repository-root `.env` only if one does not already exist. No credentials are needed for the synthetic demo.
+
+With GNU Make, `make setup` installs both projects. Run `make run-api` and `make run-ui` in separate terminals. See [CONTRIBUTING.md](CONTRIBUTING.md) for test, coverage, demo, and audit commands.
 
 ## Environment variables
 
@@ -100,7 +98,7 @@ Backend `Settings` reads the **repository-root `.env`** when present; environmen
 | `ANALYSIS_MODE` | `auto` (default) uses configured chat and embeddings independently, with local fallbacks. `local_only` disables all model calls. Use `test` or `supplied` data mode for an offline run. |
 | `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` | Primary OpenAI-compatible chat. Set the URL, key, and model for an authorized service. |
 | `LLM_FALLBACK_BASE_URL`, `LLM_FALLBACK_API_KEY`, `LLM_FALLBACK_MODEL` | Optional fallback chat service. Set all three or leave them blank. |
-| `EMBEDDING_BASE_URL`, `EMBEDDING_API_KEY`, `EMBEDDING_MODEL` | Embedding service. The earlier synthetic model check used Gemini `gemini-embedding-001`. |
+| `EMBEDDING_BASE_URL`, `EMBEDDING_API_KEY`, `EMBEDDING_MODEL` | Authorized embedding service. |
 | `LLM_BATCH_SIZE`, `LLM_MIN_INTERVAL_SECONDS`, `LLM_USE_RESPONSE_FORMAT`, `LLM_MAX_CALLS`, `EXPLAIN_WITH_LLM` | Chat batching and pacing, JSON response hint, optional per-run call cap, and optional model-assisted evidence selection. |
 | `DATA_MODE`, `TEST_DATASET_PATH`, `SUPPLIED_FILE_PATH` | Default data mode and input paths. |
 | `DATA_PROVIDER_BASE_URL`, `DATA_PROVIDER_API_KEY`, `DATA_PROVIDER_SEARCH_PATH`, `DATA_PROVIDER_COMMENTS_PATH`, `DATA_PROVIDER_MAX_PAGES`, `DATA_PROVIDER_FIELD_MAPPING` | Licensed vendor configuration. See the [adapter specification](docs/specs/linkedin-data-adapters.md) for fields, pagination, and reported totals. |
@@ -116,8 +114,8 @@ URLs entered in the workspace only select posts already present in the uploaded 
 | Input | Required | Optional |
 | --- | --- | --- |
 | JSON file | Non-empty `phrase`, `posts` array, non-empty `comments` array. Inline and upload API requests may omit the inner `phrase`. | The outer API or CLI phrase controls discovery. |
-| Each post | Unique HTTP(S) `url`, `author_name`, `snippet` (stored up to 300 characters). | `author_headline`, ISO 8601 `posted_at`, `provider_ref`, `expected_comment_count` (non-negative integer; omit if unknown). |
-| Each comment or reply | `post_url` matching a supplied post URL, `commenter_name`, `comment_text` (stored up to 280 characters). | `commenter_profile_url`, `commenter_provider_id`, `headline`, ISO 8601 `commented_at`. |
+| Each post | Unique HTTP(S) `url`, `author_name`, `snippet` (stored up to 300 characters). | `author_headline`, ISO 8601 `posted_at`, `provider_ref`, `comment_count_reported` or `expected_comment_count` (one non-negative integer; omit if unknown). |
+| Each comment or reply | `post_url` matching a supplied post URL, `commenter_name`, `comment_text` (stored up to 280 characters). | `commenter_profile_url`, `commenter_provider_id`, `headline`, public `role`, `organization`, `location`, ISO 8601 `commented_at`. |
 
 Fictional example for exercising the supplied format:
 
@@ -136,7 +134,6 @@ Fictional example for exercising the supplied format:
     {
       "post_url": "https://example.invalid/posts/leadership-workshop",
       "commenter_name": "Synthetic School Advisor",
-      "commenter_profile_url": "https://example.invalid/profiles/school-advisor",
       "headline": "I advise schools on enrollment",
       "comment_text": "We discussed enrollment planning across several schools.",
       "commented_at": null
@@ -184,7 +181,7 @@ To test organisation and location extraction with the separate 20-commenter synt
 | `row_type`, `all_post_urls` (CSV) | A `comment_link` row repeats person and post fields for each comment; a `post` row preserves a post with no links, with blank commenter fields. `all_post_urls` contains a JSON array. CSV neutralizes spreadsheet formulas. |
 | `phrase_match`, `comments_retrieved`, `comment_count_reported`, `expected_comment_count`, `comment_completeness` | Match level, retrieved count, two aliases for the source total, and comparison status. Missing totals or uncertain pagination mean completeness is unverified. |
 | `rank`, `persona_label`, `persona_fit`, `multi_school_reach`, `engagement_depth`, `total_score`, `explanation` | Stored rank, persona, score components and reason. JSON groups the scores under `score_breakdown` (alias `scores`). |
-| `profile_link_missing`, `weak_identity`, `role`, `organization`, `location` | Missing profile links do not prevent ranking. In the current snapshot, records without a profile URL are flagged `weak_identity`, even if a provider ID was used. Unsupported facts stay unknown. |
+| `profile_link_missing`, `weak_identity`, `role`, `organization`, `location` | Missing profile links do not prevent ranking. `weak_identity` flags the name-and-headline fallback when neither a profile URL nor provider ID identifies the commenter. Unsupported facts stay unknown. |
 | `analysis_method`, `analysis_quality`, `provisional`, `needs_review` | Method and reliability. CSV repeats `run_analysis_method`, `run_analysis_methods` and JSON-encoded `run_warnings`; JSON keeps run metadata under `run`. |
 | `evidence_level` | `supported`, `partial`, `insufficient_evidence`, or `clear_non_match`. Blank or null when unrecorded. |
 
@@ -194,7 +191,11 @@ The UI, API, and both ranked exports show `phrase_match`. From strongest to weak
 
 Search phrases must contain 3–120 characters and at least two letters or digits after whitespace normalization. The personas, semantic anchors, and scores measure relevance to EDXSO’s K–12 outreach for any valid phrase. When a run has both matching and unmatched posts, commenters from all retained posts remain eligible for analysis. If no selected post matches, the CLI exits successfully and the API and workspace report: **No posts in this dataset match this phrase. Use Supplied URLs or Live API mode.** Run details include `no_match_message` and mark analysis and ranking `skipped`. Supplied and API posts remain visible with their match labels and ingestion counts. No ranked exports are generated for that run.
 
-The score combines **persona fit (50)**, **multi-school reach (30)**, and **engagement (20)** for every phrase. Local anchor similarity earns graded points independently of a role match. Engagement uses substantive excerpts and distinct posts; extra replies on one post do not add repeat points. For outreach qualification, use **≥75** (`min_score=75` in the API); full exports retain lower-ranked results. Dashboard bands are **high ≥80**, **moderate 50 to <80**, and **low <50**, with separate provisional indicators. See the [ranking spec](docs/specs/ranking.md).
+### How ranking works
+
+The 0–100 score adds **persona fit (up to 50)**, **multi-school reach (up to 30)**, and **engagement depth (up to 20)**. Structured chat supplies the persona and grounded role evidence. Embeddings compare a commenter's text with K–12 and unrelated examples. Engagement rewards substantive excerpts on distinct posts; extra replies on one post do not add repeat points. The code calculates the score and cites the evidence in the explanation. See the [ranking spec](docs/specs/ranking.md).
+
+The outreach gate is **≥75** (`min_score=75` in the API); full exports retain lower-ranked results. Dashboard bands are **high ≥80**, **moderate 50 to <80**, and **low <50**, with separate provisional indicators.
 
 In `auto`, chat and embeddings can fail independently. Grounded rules recognize explicit school roles and first-person descriptions; local TF-IDF compares evidence with school and non-school examples. Each run uses one similarity method. Commenter methods are `llm+embedding`, `llm+local`, `rules+embedding`, or `rules+local`; genuinely different methods in one run appear as `mixed` with the exact list. Fallback scores are provisional (`analysis_quality=reduced`). `local_only` makes zero model requests. Historical methods that were never recorded stay unknown.
 
@@ -204,13 +205,32 @@ In `auto`, a commenter whose chat classification was unavailable can also have `
 
 The built-in fixture has no matches for `school leadership` or `cricket coaching`. Save the fictional JSON above and pass its path as `--supplied-file`: `school leadership` gives one exact post match and one ranked commenter; `cricket coaching` retains the post and comment but skips ranking and ranked exports. The CLI and localhost `POST /api/runs` (with the JSON as `supplied_data`) gave the same results in a [fresh local clone](TECHNICAL_NOTE.md#fresh-clone-verification). Earlier private ingestion found three posts with some match for `school leadership` and none for `cricket coaching`.
 
+## Real-data run
+
+The author used their own LinkedIn account to manually collect public posts and comments. From the larger private collection, the author chose five posts using the rule **“recent posts about selling into K-12 schools”** before ranking this selection. The author checked the links and displayed totals by hand on **3 Dec 2026**. Collection used no scraping, automation, or bypass. The run is labeled `SUPPLIED`; EDXSO did not review or verify the sample.
+
+| Post (selection order) | Retrieved | Reported | Gap |
+| --- | ---: | ---: | ---: |
+| #1 | 23 | 23 | 0 |
+| #2 | 6 | 6 | 0 |
+| #3 | 3 | 3 | 0 |
+| #4 | 12 | 12 | 0 |
+| #5 | 11 | 11 | 0 |
+| **Total** | **55** | **55** | **0** |
+
+LinkedIn may count replies differently, so matching totals do not prove every comment was captured. Post dates are approximate; all comment dates were dropped as unreliable. The author reported seeing truncated comment text and company-page comments without personal profile links. The run retained one commenter with no profile URL.
+
+The final resumed run had **43 unique commenters**, all `llm+embedding`, with `analysis_quality=full` and **0 needing review**. Of 43, **35** had a role, **16** had an organization, and **0** had a location. Scores ranged from **0.00 to 64.11**, with **9.07** as the median. All 43 commenters engaged with exactly one selected post, so no one earned the repeat-engagement portion of the 20 engagement points. The top score also earned 26.11 of 50 persona-fit points and 30 of 30 reach points. No score reached the outreach gate.
+
+The first pass encountered an HTTP 503 and unusable structured responses, leaving **5** commenters with provisional rule classifications. A first resume received an HTTP 503; the successful resume reclassified those five with one schema repair and reused the saved embeddings. The final CSV and JSON in the private `exports/llm-resumed/` directory reconcile with SQLite. See the [run history](TECHNICAL_NOTE.md#final-model-backed-supplied-run).
+
+**Model processing:** Google Gemini received sanitized headlines and comment excerpts. Chat used `gemini-3.5-flash-lite` and also received short post snippets as context; embeddings used `gemini-embedding-001`. The requests omit name and profile URL fields. Free text can still identify people. Author’s provider terms review date: **[DATE REVIEWED]**.
+
+No labeled real-data accuracy evaluation exists. `full` means both model stages produced usable results for every commenter; the quality of the real-data ranking remains unverified.
+
 ## Limitations and deliverables
 
 **End-to-end test:** The offline `LABELED_TEST_DATASET` demo for `K12 B2B Sales` returned **5 posts, 76 comment records, and 50 unique commenters**, with provisional `rules+local` scores and zero model calls. An earlier model-backed run classified all 50 with no review flags. Both export formats were reconciled with SQLite. See the [test-run evidence](TECHNICAL_NOTE.md#appendix-test-run-evidence) for timings and ranking checks.
-
-**Real supplied data:** Offline ingestion reconciled **5 supplied post records, 57 comments and replies, and 53 unique commenters**. Four snippets matched all search terms; one matched some. The source did not report comment totals, the dates are approximate, and the post URLs were not independently verified. The private input and exports are excluded from Git.
-
-The supplied run used provisional `rules+local` scores with zero model requests. It assigned ten commenters a target persona; none reached 75. The public [assignment report](docs/ASSIGNMENT_REPORT.md#what-the-real-sample-showed) contains aggregate results and distinguishes this run from the model-backed synthetic test.
 
 Coverage depends on the authorized input. Count comparisons flag discrepancies against reported totals; even matching counts cannot establish completeness. Scores estimate relevance, not verified roles or influence. Check `needs_review` results before using them. Regex redaction is not anonymization. Local SQLite and in-process background tasks are not a durable multi-user service; schedule purge externally for automatic retention enforcement.
 
@@ -248,7 +268,7 @@ Makefile                    Setup, checks, services, demo and audit
 | Looking for | Start here |
 | --- | --- |
 | Design and storage | [Architecture](docs/ARCHITECTURE.md), [SQLite schema](docs/schema.sql), [ranking spec](docs/specs/ranking.md) |
-| Assignment evidence | [Status report](docs/ASSIGNMENT_REPORT.md), [technical note](TECHNICAL_NOTE.md), [acceptance and compliance matrix](docs/ASSIGNMENT_TRACEABILITY.md) |
-| Demo and downloads | [Seven-minute walkthrough](docs/DEMO.md); run `make discover-demo` or the test-mode CLI command above to generate labeled CSV and JSON under `backend/exports/`. |
+| Assignment evidence | [Technical note and run evidence](TECHNICAL_NOTE.md), [earlier assignment report](docs/ASSIGNMENT_REPORT.md), [acceptance and compliance matrix](docs/ASSIGNMENT_TRACEABILITY.md) |
+| Demo and downloads | [Seven-minute walkthrough](docs/DEMO.md) · Labeled synthetic sample [CSV](docs/sample-output/LABELED_TEST_DATASET.csv) and [JSON](docs/sample-output/LABELED_TEST_DATASET.json). |
 | Development and checks | [Contributing](CONTRIBUTING.md) and the [CI workflow](.github/workflows/ci.yml). Run `make test`, `make lint`, and `npm run build --prefix frontend` from the root. |
 | License | [MIT](LICENSE) for the software and documentation. |
