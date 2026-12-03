@@ -1,5 +1,5 @@
 {
   "phrase": "REPLACE_ME",
-  "posts": [{"url": "REPLACE_ME", "author_name": "REPLACE_ME", "posted_at": null, "snippet": "REPLACE_ME"}],
-  "comments": [{"post_url": "REPLACE_ME", "commenter_name": "REPLACE_ME", "commenter_profile_url": null, "headline": "REPLACE_ME", "comment_text": "REPLACE_ME", "commented_at": null}]
+  "posts": [{"url": "REPLACE_ME", "author_name": "REPLACE_ME", "posted_at": null, "snippet": "REPLACE_ME", "comment_count_reported": null}],
+  "comments": [{"post_url": "REPLACE_ME", "commenter_name": "REPLACE_ME", "commenter_profile_url": null, "headline": "REPLACE_ME", "role": null, "organization": null, "location": null, "comment_text": "REPLACE_ME", "commented_at": null}]
 }

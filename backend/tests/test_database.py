@@ -75,8 +75,9 @@ def test_ingestion_migration_preserves_existing_links(
             connection.exec_driver_sql("""
                 INSERT INTO commenters
                     (id, run_id, identity_key, display_name, signals_json,
-                     evidence_json, weak_identity, needs_review, is_test_record)
-                VALUES ('c', 'r', 'fixture', 'Fixture', '{}', '{}', 1, 0, 1)
+                     evidence_json, weak_identity, needs_review, is_test_record,
+                     provider_profile_id)
+                VALUES ('c', 'r', 'fixture', 'Fixture', '{}', '{}', 1, 0, 1, 'fixture-id')
             """)
             connection.exec_driver_sql("""
                 INSERT INTO post_comment_links
@@ -90,6 +91,8 @@ def test_ingestion_migration_preserves_existing_links(
             assert post.comments_retrieved == 1
             assert post_view(post)["comment_completeness"] == "completeness unverified"
             assert session.get(Run, "r").stage_statuses == {}
+            commenter = session.get(Commenter, "c")
+            assert not commenter.weak_identity and commenter.profile_facts_json is None
             assert session.get(PostCommentLink, "l").commenter_id == "c"
         command.downgrade(migration_config, "0001_initial_schema")
         with engine.connect() as connection:

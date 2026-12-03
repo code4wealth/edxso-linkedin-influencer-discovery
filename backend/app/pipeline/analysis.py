@@ -11,6 +11,7 @@ from app.llm.prompts import AnalysisInput
 from app.llm.rules import RuleAnalysis, classify_with_rules
 from app.providers.base import sanitize_comment_fields
 from app.schemas.analysis import CommenterAnalysis
+from app.schemas.provider import PROFILE_FACT_FIELDS
 
 REVIEW_WARNING_PREFIX = "Classification needs review: "
 METHOD_WARNING_PREFIX = "Analysis quality reduced: "
@@ -66,9 +67,9 @@ def _persist(row: Commenter, result: CommenterAnalysis) -> None:
     # A completed analysis invalidates downstream ranks, even when served from cache.
     row.persona_fit = row.multi_school_reach = row.engagement_depth = row.total_score = None
     row.rank = row.explanation = None
-    row.role = result.role
-    row.organization = result.organization
-    row.location = result.location
+    facts = row.profile_facts_json or {}
+    for field in PROFILE_FACT_FIELDS:
+        setattr(row, field, facts.get(field, getattr(result, field)))
     row.persona_label = result.persona_label
     row.llm_persona_score = result.llm_persona_score
     row.role_confidence = result.role_confidence

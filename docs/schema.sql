@@ -1,5 +1,5 @@
 -- SQLite schema from sqlite_schema after `python -m alembic upgrade head`
--- against an empty database (revision 0007_comment_retrieval).
+-- against an empty database (revision 0008_profile_facts).
 -- DDL only: no records, including no Alembic version row. Apply migrations
 -- to initialize or upgrade the application database.
 PRAGMA foreign_keys = ON;
@@ -86,6 +86,7 @@ CREATE TABLE commenters (
     input_hash VARCHAR(64),
     uncertainty_notes TEXT,
     analysis_method VARCHAR(16),
+    profile_facts_json JSON,
     PRIMARY KEY (id),
     CONSTRAINT uq_commenters_run_identity UNIQUE (run_id, identity_key),
     CONSTRAINT uq_commenters_run_id UNIQUE (run_id, id),

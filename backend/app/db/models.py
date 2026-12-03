@@ -98,6 +98,7 @@ class Commenter(Base):
     role: Mapped[str | None]
     organization: Mapped[str | None]
     location: Mapped[str | None]
+    profile_facts_json: Mapped[dict[str, str] | None] = mapped_column(JSON(none_as_null=True))
     persona_label: Mapped[str | None]
     analysis_method: Mapped[str | None] = mapped_column(String(16))
     signals_json: Mapped[dict[str, bool | float | str | list[str]]] = mapped_column(

@@ -12,6 +12,7 @@ from app.schemas.provider import CommentRecord, PostRecord, ProviderResult
 type Row = tuple[str, object]
 _COMMENTS_REQUIRED = "comments required; this tool never fetches comments itself"
 _TEST_DATA_IN_SUPPLIED = "Labeled synthetic data must use test mode."
+_REPLY_COUNT_WARNING = "LinkedIn may count replies differently from top-level comments."
 
 
 def _csv_rows(path: Path) -> list[Row]:
@@ -32,7 +33,13 @@ def _csv_rows(path: Path) -> list[Row]:
                     raise ProviderDataError(f"{location}: malformed CSV.") from None
                 if None in row or None in row.values():
                     raise ProviderDataError(f"{location}: incorrect column count.")
-                for field in ("posted_at", "expected_comment_count", "commented_at", "headline"):
+                for field in (
+                    "posted_at",
+                    "expected_comment_count",
+                    "comment_count_reported",
+                    "commented_at",
+                    "headline",
+                ):
                     if row.get(field) == "":
                         row[field] = None
                 rows.append((location, row))
@@ -135,4 +142,6 @@ class SuppliedProvider(DataProvider):
         comments = [comment for comment, _ in matching]
         result = ProviderResult(data_source="SUPPLIED")
         report_comments(posts, comments, sum(count for _, count in matching), result)
+        if any(post.expected_comment_count is not None for post in posts):
+            result.warnings.append(_REPLY_COUNT_WARNING)
         return comments, result

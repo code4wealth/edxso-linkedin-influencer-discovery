@@ -10,7 +10,7 @@ from app.pipeline.dedupe import CommenterGroup, group_commenters, normalize_url
 from app.pipeline.discovery import utc_timestamp
 from app.providers.base import DataProvider, ProviderDataError, sanitize_comment_fields
 from app.providers.common import comment_count_warnings
-from app.schemas.provider import CommentRecord, PostRecord
+from app.schemas.provider import PROFILE_FACT_FIELDS, CommentRecord, PostRecord
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,7 +43,17 @@ def _persist_commenters(
         row.headline = group.headline
         row.profile_url = group.identity.profile_url
         row.provider_profile_id = group.provider_id
-        row.weak_identity = group.identity.profile_url is None
+        row.weak_identity = group.identity.weak
+        # As with headlines, the last non-empty observation wins for each field.
+        facts = {
+            field: value
+            for comment in group.comments
+            for field in PROFILE_FACT_FIELDS
+            if (value := getattr(comment, field))
+        }
+        row.profile_facts_json = facts or None
+        for field in PROFILE_FACT_FIELDS:
+            setattr(row, field, facts.get(field))
         row.is_test_record = run.data_source == LABELED_TEST_DATASET
         commenters[key] = row
     for stale in existing.values():
@@ -116,6 +126,7 @@ def extract_comments(
                 "commenter_name": record.commenter_name,
                 "headline": record.headline,
                 "comment_text": record.comment_text,
+                **{field: getattr(record, field) for field in PROFILE_FACT_FIELDS},
             }
         )
         if not cleaned["commenter_name"]:

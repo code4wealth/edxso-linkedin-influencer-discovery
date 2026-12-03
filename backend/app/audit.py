@@ -293,6 +293,7 @@ def database_has_contacts(session: Session, run_id: str | None = None) -> bool:
             Commenter.role,
             Commenter.organization,
             Commenter.location,
+            Commenter.profile_facts_json,
             Commenter.explanation,
             Commenter.evidence_json,
             Commenter.signals_json,

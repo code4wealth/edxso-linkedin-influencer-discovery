@@ -1,4 +1,5 @@
 import json
+from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from hashlib import sha1
@@ -61,9 +62,19 @@ class CommenterGroup:
 
 
 def group_commenters(comments: Iterable[CommentRecord]) -> dict[str, CommenterGroup]:
+    identified = [(comment, identity_for(comment)) for comment in comments]
+    urls_by_id: dict[str, set[Identity]] = defaultdict(set)
+    for comment, identity in identified:
+        if identity.profile_url and comment.commenter_provider_id:
+            urls_by_id[comment.commenter_provider_id].add(identity)
+
     groups: dict[str, CommenterGroup] = {}
-    for comment in comments:
-        identity = identity_for(comment)
+    for comment, identity in identified:
+        if identity.profile_url is None and comment.commenter_provider_id:
+            aliases = urls_by_id.get(comment.commenter_provider_id, ())
+            # Keep ID-only records separate when that ID points to conflicting URLs.
+            if len(aliases) == 1:
+                identity = next(iter(aliases))
         group = groups.get(identity.key)
         if group is None:
             group = groups[identity.key] = CommenterGroup(identity)

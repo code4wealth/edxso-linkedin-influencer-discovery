@@ -67,7 +67,7 @@ def test_seeded_identity_cases_group_correctly() -> None:
     assert [group.display_name for group in weak] == ["Test Persona 017"]
 
 
-def test_identity_priority_never_merges_key_types() -> None:
+def test_identity_priority_merges_only_unambiguous_provider_id_aliases() -> None:
     profile = "https://example.invalid/profile/p001"
     base = CommentRecord(
         post_url=POST_URL,
@@ -82,7 +82,12 @@ def test_identity_priority_never_merges_key_types() -> None:
     fallback_variant = base.model_copy(
         update={"commenter_name": "test  persona", "headline": "TEST ROLE"}
     )
-    assert len(group_commenters([by_url, by_id, base, fallback_variant])) == 3
+    groups = group_commenters([by_id, by_url, base, fallback_variant])
+    assert len(groups) == 2
+    assert groups[identity_for(by_url).key].comments == [by_id, by_url]
+    assert groups[identity_for(base).key].comments == [base, fallback_variant]
+    conflict = by_url.model_copy(update={"commenter_profile_url": f"{profile}/other"})
+    assert len(group_commenters([by_id, by_url, conflict])) == 3
     assert identity_for(base).key == identity_for(fallback_variant).key
     assert not identity_for(by_id).weak
     assert (
@@ -150,7 +155,7 @@ def test_discovery_dedupes_posts_and_extraction_keeps_each_comment(db: Session) 
     result = run_stages_1_to_3(db, provider=provider)
 
     assert provider.requested == [newest, undated]
-    assert result.counts == RunCounts(2, 3, 1, 3, 1, 1)
+    assert result.counts == RunCounts(2, 3, 1, 3, 1, 0)
     assert set(result.warnings) == {
         "Fixture warning",
         "Requested 5 posts; only 2 are available.",
@@ -158,12 +163,38 @@ def test_discovery_dedupes_posts_and_extraction_keeps_each_comment(db: Session) 
     }
     commenter = db.scalars(select(Commenter)).one()
     assert (commenter.display_name, commenter.headline) == ("Test First Name", "Latest role")
+    assert commenter.profile_url is None and not commenter.weak_identity
     assert Counter(db.scalars(select(PostCommentLink.comment_excerpt))) == {
         "Keep this excerpt.": 1,
         "Do not keep this excerpt.": 2,
     }
     row = db.scalars(select(Post).where(Post.url == POST_URL)).one()
     assert (row.comment_count_reported, row.comments_retrieved) == (3, 3)
+
+
+def test_extraction_merges_provider_id_alias_across_posts(db: Session) -> None:
+    post = PostRecord(url=POST_URL, author_name="Test Author", snippet=DEFAULT_PHRASE)
+    second_post = post.model_copy(update={"url": f"{POST_URL}/second"})
+    first = CommentRecord(
+        post_url=post.url,
+        commenter_name="Test Persona",
+        commenter_provider_id="fixture-id",
+        comment_text="First comment.",
+    )
+    profile = "https://example.invalid/profile/p001"
+    second = first.model_copy(
+        update={"post_url": second_post.url, "commenter_profile_url": profile}
+    )
+    provider = LocalProvider([post, second_post], [first, second])
+    result = run_stages_1_to_3(db, provider=provider)
+    assert result.counts == RunCounts(2, 2, 1, 2, 1, 0)
+    person = db.scalars(select(Commenter)).one()
+    links = db.scalars(select(PostCommentLink)).all()
+    assert person.profile_url == profile and not person.weak_identity
+    assert {link.commenter_id for link in links} == {person.id}
+    assert len({link.post_id for link in links}) == 2
+    run_stages_1_to_3(db, provider=provider, run_id=result.run_id)
+    assert set(db.scalars(select(PostCommentLink.id))) == {link.id for link in links}
 
 
 def test_pipeline_matches_independent_raw_fixture_counts(db: Session) -> None:

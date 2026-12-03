@@ -201,8 +201,9 @@ def test_malformed_retried_once_then_needs_review(
     assert analyze_run(db, run_id, client) == 50 and client.call_count == 0
 
 
-def test_analysis_persists_explicit_organization_and_location(
-    db: Session, model_run: tuple[str, LlmClient, FakeModel]
+@pytest.mark.parametrize("supplied_facts", [{}, {"role": "Operations lead", "location": "Bath"}])
+def test_analysis_preserves_supplied_profile_facts_and_fills_missing_fields(
+    db: Session, model_run: tuple[str, LlmClient, FakeModel], supplied_facts: dict[str, str]
 ) -> None:
     _, original, fake = model_run
     phrase, url = "K12 B2B Sales", "https://example.invalid/post/profile-facts"
@@ -210,18 +211,32 @@ def test_analysis_persists_explicit_organization_and_location(
     provider = SuppliedProvider(
         {
             "phrase": phrase,
-            "posts": [{"url": url, "author_name": "Fixture author", "snippet": phrase}],
+            "posts": [
+                {
+                    "url": url,
+                    "author_name": "Fixture author",
+                    "snippet": phrase,
+                    "comment_count_reported": 1,
+                }
+            ],
             "comments": [
                 {
                     "post_url": url,
                     "commenter_name": "Fictional team lead",
                     "headline": headline,
                     "comment_text": "We compared campus enrollment plans.",
+                    **supplied_facts,
                 }
             ],
         }
     )
-    run_id = run_stages_1_to_3(db, provider=provider, posts_per_run=1).run_id
+    ingestion = run_stages_1_to_3(db, provider=provider, posts_per_run=1)
+    assert "LinkedIn may count replies differently from top-level comments." in ingestion.warnings
+    run_id = ingestion.run_id
+    person = db.scalars(select(Commenter).where(Commenter.run_id == run_id)).one()
+    assert person.role == supplied_facts.get("role")
+    assert person.location == supplied_facts.get("location")
+    assert person.organization is None
 
     def respond(request: httpx.Request) -> httpx.Response:
         response = fake(request)
@@ -240,12 +255,18 @@ def test_analysis_persists_explicit_organization_and_location(
         db, run_id, settings=original.settings, transport=httpx.MockTransport(respond)
     )
     assert analyze_run(db, run_id, client) == 0
-    person = db.scalar(select(Commenter).where(Commenter.run_id == run_id))
     assert (person.role, person.organization, person.location) == (
-        "Head of Operations",
+        supplied_facts.get("role", "Head of Operations"),
         "Fixture Learning Trust",
-        "Bristol",
+        supplied_facts.get("location", "Bristol"),
     )
+    assert analyze_run(db, run_id, client) == 0
+    assert (person.profile_facts_json or {}) == supplied_facts
+    if supplied_facts:
+        settings = original.settings.model_copy(update={"analysis_mode": "local_only"})
+        assert analyze_run(db, run_id, LlmClient(db, run_id, settings=settings)) == 0
+        assert person.role == supplied_facts["role"]
+        assert person.location == supplied_facts["location"]
 
 
 @pytest.mark.parametrize("evidence_case", ["empty", "wrong_source", "comment"])

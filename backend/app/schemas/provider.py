@@ -2,6 +2,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import (
+    AliasChoices,
     BaseModel,
     ConfigDict,
     Field,
@@ -25,6 +26,7 @@ DATA_SOURCE_LABELS = {
 }
 POST_SNIPPET_LIMIT = 300
 COMMENT_TEXT_LIMIT = 280
+PROFILE_FACT_FIELDS = ("role", "organization", "location")
 
 
 class PostRecord(BaseModel):
@@ -36,7 +38,10 @@ class PostRecord(BaseModel):
     posted_at: datetime | None = None
     snippet: str
     provider_ref: str | None = None
-    expected_comment_count: NonNegativeInt | None = None
+    expected_comment_count: NonNegativeInt | None = Field(
+        default=None,
+        validation_alias=AliasChoices("expected_comment_count", "comment_count_reported"),
+    )
     phrase_match: PhraseMatch = "exact"
     data_source: DataSource | None = None
 
@@ -66,6 +71,9 @@ class CommentRecord(BaseModel):
     commenter_profile_url: str | None = None
     commenter_provider_id: str | None = None
     headline: str | None = None
+    role: str | None = None
+    organization: str | None = None
+    location: str | None = None
     comment_text: str
     commented_at: datetime | None = None
     data_source: DataSource | None = None
@@ -74,6 +82,12 @@ class CommentRecord(BaseModel):
     @classmethod
     def blank_identity_to_none(cls, value: str | None) -> str | None:
         return (value.strip() or None) if value is not None else None
+
+    @field_validator(*PROFILE_FACT_FIELDS)
+    @classmethod
+    def clean_profile_fact(cls, value: str | None) -> str | None:
+        text, _ = sanitize_text(value or "")
+        return text or None
 
     @field_validator("comment_text")
     @classmethod
